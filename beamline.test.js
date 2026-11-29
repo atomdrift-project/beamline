@@ -2763,10 +2763,14 @@ test("v1: KV is L1 behind Cache API and still applies the budget", async () => {
 // forever, and a key whose spelling stops being read — an engine that moved on,
 // a policy nobody asks for — is never reclaimed, because a key nobody reads is
 // a key nobody misses.
+// A verdict that names no traits revision is held only as long as the edge
+// holds it: a client takes it for rules it cannot identify.
 test("v1: KV writes expire, a verdict on the long clock and an unanalyzed row on the short one", async () => {
   const purl = "pkg:npm/ttl@1.0.0";
+  const verdict = { decision: "allow", severity: "benign", fires_at: -1, engine_version: "2.8.0" };
   const cases = [
-    ["verdict", { decision: "allow", severity: "benign", fires_at: -1, engine_version: "2.8.0" }, 90 * 24 * 60 * 60],
+    ["verdict", { ...verdict, traits_version: "d16ff354d6f1b0e4c5a2f8e7d9c3b1a0f6e5d4c3" }, 90 * 24 * 60 * 60],
+    ["unnamed verdict", verdict, 72 * 60 * 60],
     ["unanalyzed", { decision: "unanalyzed", severity: null, fires_at: null, engine_version: null }, 60],
   ];
   for (const [label, row, expected] of cases) {

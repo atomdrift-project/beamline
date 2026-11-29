@@ -453,12 +453,12 @@ const QUOTA_SUPPORT = "support@isotope13.io";
 const ANONYMOUS_QUOTA = 1_024;
 // Keyed by the tier dash writes into `tok:`, named as dash shows it, and the
 // same numbers dash draws usage against: change one, change both. The keys
-// outlive the names — `business` is Basic, `oem` is Critical — because
-// renaming one would rewrite every `tok:` row. `poc` is the exception: it is
-// not sold, only hand-written legacy rows carry it, and it keeps Basic's quota
-// as it always kept Business's. `internal` is the Atomdrift Project's own
-// tools: never sold, granted by team id in dash. A tier beamline does not know
-// is held to the floor rather than refused.
+// outlive the names — `business` is Zero-Day Basic, `oem` Zero-Day Critical —
+// because renaming one would rewrite every `tok:` row. `poc` is the exception:
+// it is not sold, only hand-written legacy rows carry it, and it keeps Zero-Day
+// Basic's quota as it always kept Business's. `internal` is the Atomdrift
+// Project's own tools: never sold, granted by team id in dash. A tier
+// beamline does not know is held to the floor rather than refused.
 const TIER_QUOTAS = {
   free: { name: "community", limit: 2_048 },
   supporter: { name: "supporter", limit: 4_096 },
@@ -1998,7 +1998,11 @@ async function kvPut(env, path, body) {
   const kv = env && env.BEAMLINE_KV;
   if (!kv || typeof kv.put !== "function") return;
   const maxAge = v1MaxAge(env, body);
-  const ttl = maxAge === V1_NO_ENGINE_MAX_AGE ? maxAge : numEnv(env, "KV_MAX_AGE", V1_KV_MAX_AGE);
+  // A verdict that names no traits revision is kept no longer than the edge
+  // keeps it: a client takes it for rules it cannot identify, so a worker's
+  // answer that names them should replace it in days, not months.
+  const unnamed = rowsIn(body).some((row) => row?.engine_version && !row?.traits_version);
+  const ttl = maxAge === V1_NO_ENGINE_MAX_AGE || unnamed ? maxAge : numEnv(env, "KV_MAX_AGE", V1_KV_MAX_AGE);
   await kv.put(await kvKey(path), body, { expirationTtl: Math.max(KV_MIN_TTL, Math.round(ttl)) });
 }
 

@@ -50,14 +50,14 @@ are not counted, and neither is a refused request.
 | Community | 2,048 |
 | Supporter | 4,096 |
 | Superfan | 8,192 |
-| Basic | 20,000 |
+| Zero-Day Basic | 20,000 |
 | POC | 20,000 |
-| Enhanced | 100,000 |
-| Critical | 1,000,000 |
+| Zero-Day Enhanced | 100,000 |
+| Zero-Day Critical | 1,000,000 |
 
 Past it, every request is a `429` with code `quota_exceeded` and a
 `Retry-After` naming the seconds until UTC midnight. Get a token, or a larger
-quota, at https://dash.isotope13.io/; past Critical, write to
+quota, at https://dash.isotope13.io/; past Zero-Day Critical, write to
 support@isotope13.io.
 
 ## Keys
@@ -392,10 +392,14 @@ must therefore be read by presence, not by expecting a `null` placeholder.
 | `sha256` | string | The exact bytes analyzed; omitted when absent. |
 | `severity` | string | `benign`, `suspicious`, `hostile`, or `unknown`; computed from `fires_at` and the requested budget. |
 | `fires_at` | int | Tightest budget at which this grades hostile; omitted when no level applies. |
+| `own_fires_at` | int | The analysis's own level, before threat-feed citations or referenced artifacts tightened it into `fires_at`; omitted when nothing analyzed it. |
 | `reason` | string | One sentence, when we have one; omitted otherwise. |
 | `cause` | string | Why we could not answer; present only on `unavailable`. |
 | `findings` | array | At most three, worst first. Empty unless one fired. |
 | `engine_version` | string | Scanner build that produced it; omitted when absent. |
+| `traits_version` | string | Traits revision it was reached under; omitted when the answer names none, which means rules you cannot identify, not your own. |
+| `traits_at` | string | RFC 3339; when that traits revision was committed. Omitted when not known. |
+| `feed` | string | `oss`, `supporter`, or `zero-day`: the rule feed that revision came from. Omitted when not known. |
 | `analyzed_at` | string | RFC 3339; omitted when absent. |
 
 ### fires_at, false_positive_budget, and severity
