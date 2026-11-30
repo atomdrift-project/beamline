@@ -175,6 +175,30 @@ test("GET / names the host it is served from in every example", async () => {
   }
 });
 
+// The console shows the reference inside its own page, from this one source.
+test("GET /docs.html is the reference without the page around it", async () => {
+  for (const [host, origin] of [
+    ["api.atomdrift.com", "https://api.atomdrift.com"],
+    ["api.atomdrift.org", "https://api.atomdrift.org"],
+  ]) {
+    const res = await handle(new Request(`https://${host}/docs.html`), {}, {});
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/html/);
+    assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+    const body = await res.text();
+    assert.match(body, /^\s*<aside class="toc"/);
+    assert.match(body, /<section id="lookup">/);
+    assert.match(body, /<section id="errors">/);
+    // Nothing that runs, and nothing that belongs to a page of its own.
+    assert.doesNotMatch(body, /<script|<style|<main|<h1|<html|<header|run-button|file-picker|class="response"|hero-point|eyebrow/);
+    // Whoever reads it there has an account, so every example sends a token.
+    const examples = body.match(/<code>curl [^<]*<\/code>/g);
+    assert.ok(examples.length > 0 && examples.every((example) => example.includes('-H "Authorization: Bearer $ATOMDRIFT_TOKEN"')));
+    assert.deepEqual([...new Set(body.match(/https:\/\/api\.atomdrift\.(?:com|org)(?=["/<\s])/g))], [origin]);
+  }
+  assert.equal((await handle(new Request("https://api.atomdrift.org/docs.html", { method: "POST" }), {}, {})).status, 405);
+});
+
 test("GET / describes an open deployment as unauthenticated", async () => {
   const res = await handle(new Request("http://beamline/"), {}, {});
   const body = await res.text();
@@ -5976,6 +6000,7 @@ test("quota: our own tokens, health checks and the docs are never counted", asyn
   assert.equal((await handle(quotaRequest({ ...ip, authorization: "Bearer ops-secret" }), env, {})).status, 404);
   assert.equal((await handle(new Request("http://beamline/healthz", { headers: ip }), env, {})).status, 200);
   assert.equal((await handle(new Request("http://beamline/", { headers: ip }), env, {})).status, 200);
+  assert.equal((await handle(new Request("http://beamline/docs.html", { headers: ip }), env, {})).status, 200);
   // A gated deployment refuses an anonymous caller as unauthorized, not as over quota.
   assert.equal((await handle(quotaRequest(ip), env, {})).status, 401);
   assert.deepEqual(QUOTA.asked, []);

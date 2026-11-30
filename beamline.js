@@ -5,7 +5,7 @@
 // that cannot answer a lookup from its own index asks the corpus, which keeps
 // the credential and the failover in one place instead of two.
 
-import { docsResponse } from "./docs.js";
+import { docsFragmentResponse, docsResponse } from "./docs.js";
 
 const SHA_RE = /^[0-9a-f]{64}$/;
 const DEFAULT_SCAN_TIMEOUT_MS = 1_800_000;
@@ -796,6 +796,11 @@ async function dispatch(request, env, host, caller) {
   // Documentation is intentionally public even when API routes use the
   // optional client-token gate. A caller should be able to discover how to
   // authenticate before having a token.
+  // The same reference, for the console to show inside its own page.
+  if (url.pathname === "/docs.html") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return docsFragmentResponse(url.hostname);
+  }
   if (url.pathname === "/") {
     if (request.method !== "GET") return methodNotAllowed("GET");
     return docsResponse(Boolean((env.BEAMLINE_TOKEN || "").trim()), url.hostname);
