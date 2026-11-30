@@ -32,7 +32,7 @@ token. The documentation and health routes are public either way.
 
 Operational requests take a token either way: `/v1/flush`, `/_/routes`, and
 any request carrying `X-Beamline-Pin`. Any token beamline recognizes will do —
-a customer token from https://dash.isotope13.io/ or one in `BEAMLINE_TOKEN`.
+a customer token from https://console.atomdrift.com/ or one in `BEAMLINE_TOKEN`.
 Without one they are a `401`, refused before the quota counts them.
 
 A client token authenticates you to us and travels no further; beamline holds
@@ -57,7 +57,7 @@ are not counted, and neither is a refused request.
 
 Past it, every request is a `429` with code `quota_exceeded` and a
 `Retry-After` naming the seconds until UTC midnight. Get a token, or a larger
-quota, at https://dash.isotope13.io/; past Zero-Day Critical, write to
+quota, at https://console.atomdrift.com/; past Zero-Day Critical, write to
 support@isotope13.io.
 
 ## Keys

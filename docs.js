@@ -1,15 +1,28 @@
+// The API is served under two names: the company's for Zero-Day plans, the
+// project's for everyone else. The page's examples use whichever it is read
+// on, and any other name, such as a test's or a preview's, reads as the
+// project's.
+const COMMERCIAL = "https://api.atomdrift.com";
+const PROJECT = "https://api.atomdrift.org";
+// Where tokens, plans and quotas are managed.
+const CONSOLE = "https://console.atomdrift.com/";
+
 /**
  * @param {boolean} authRequired
+ * @param {string} origin The API's origin, as the examples name it.
  * @returns {string}
  */
-function docsHtml(authRequired) {
+function docsHtml(authRequired, origin) {
+  // A Zero-Day plan's examples send its token, or they would be counted
+  // against the anonymous quota.
+  const auth = origin === COMMERCIAL ? ' \\\n  -H "Authorization: Bearer $ATOMDRIFT_TOKEN"' : "";
   return String.raw`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Beamline is an API for finding 0-day malware in the software supply chain, with a false-positive policy you control.">
-  <title>Beamline API · software supply-chain malware detection · atomdrift</title>
+  <meta name="description" content="The Atomdrift API finds 0-day malware in the software supply chain, with a false-positive policy you control.">
+  <title>Atomdrift API · software supply-chain malware detection · atomdrift</title>
   <style>
     @font-face { font-family: Oxanium; src: url("https://atomdrift.org/assets/fonts/Oxanium-Bold.ttf") format("truetype"); font-display: swap; font-weight: 700; }
     :root { --ink:#0a0a0a; --mid:#404040; --light:#6b7280; --paper:#fff; --mist:#f5f5f5; --line:#e8e8e8; --blue:#2563eb; --toxic:#d0ff00; --toxic-muted:#9abe25; --toxic-dark:#4a6b0f; --toxic-dim:rgba(208,255,0,.14); --code:#fafaf9; --code-line:#e8e8e8; --code-ink:#0a0a0a; --code-muted:#52525b; --max:1180px; }
@@ -27,6 +40,10 @@ function docsHtml(authRequired) {
     .toxic-stripe { background:linear-gradient(90deg,var(--toxic) 0%,var(--toxic-muted) 50%,transparent 100%); height:4px; }
     .topbar a { color:var(--mid); font-size:14px; text-decoration:none; }
     .topbar a:hover { color:var(--blue); }
+    .topnav { align-items:center; display:flex; gap:8px 20px; flex-wrap:wrap; justify-content:flex-end; }
+    .topnav a, .topbar .brand > span { white-space:nowrap; }
+    .topbar .token-link { background:var(--toxic); border-radius:6px; color:var(--ink); font-weight:600; padding:8px 14px; }
+    .topbar .token-link:hover { background:var(--toxic-muted); color:var(--ink); }
     .shell { display:grid; gap:clamp(36px,4vw,52px); grid-template-columns:136px minmax(0,1fr); margin:0 auto; max-width:var(--max); padding:70px 40px 110px; }
     .toc { position:sticky; top:28px; align-self:start; }
     .toc-label,.eyebrow { color:var(--toxic-dark); font-size:12px; font-weight:700; letter-spacing:1.2px; text-transform:uppercase; }
@@ -42,7 +59,6 @@ function docsHtml(authRequired) {
     .heading-link { color:inherit; display:inline-block; text-decoration:none; }
     .heading-link::after { color:var(--toxic-dark); content:"#"; font:600 .55em/1 ui-monospace,SFMono-Regular,Menlo,monospace; margin-left:.45em; opacity:0; }
     .heading-link:hover::after,.heading-link:focus-visible::after { opacity:1; }
-    .new-label { background:var(--toxic-dim); border:1px solid var(--toxic-muted); border-radius:999px; color:var(--toxic-dark); display:inline-block; font:700 12px/1 Inter,ui-sans-serif,system-ui,sans-serif; letter-spacing:.6px; margin-left:8px; padding:4px 8px 3px; text-transform:uppercase; vertical-align:.25em; }
     p { color:var(--mid); margin:0 0 18px; max-width:none; }
     .lead { font-size:19px; line-height:1.6; max-width:820px; }
     .eyebrow { margin-bottom:8px; }
@@ -129,9 +145,9 @@ function docsHtml(authRequired) {
         <circle cx="82" cy="28" r="3.5" fill="#d0ff00"/>
         <circle cx="50" cy="88" r="3.5" fill="#d0ff00"/>
       </svg>
-      <span>atom<span class="brand-accent">drift</span> <span class="brand-product">/ beamline</span></span>
+      <span>atom<span class="brand-accent">drift</span> <span class="brand-product">/ API</span></span>
     </a>
-    <a href="https://lab.atomdrift.org/">Browse sample data →</a>
+    <nav class="topnav" aria-label="Elsewhere"><a href="https://lab.atomdrift.org/">Sample data</a><a class="token-link" href="${CONSOLE}">Get a token</a></nav>
   </header>
   <div class="toxic-stripe"></div>
   <div class="shell">
@@ -143,18 +159,19 @@ function docsHtml(authRequired) {
       <section id="start">
         <div class="eyebrow">Supply-chain malware detection API</div>
         <h1><a class="heading-link" href="#start">Find 0-day malware in the software supply chain.</a></h1>
-        <p class="lead">Beamline is an API for finding 0-day malware in the software supply chain. Calls wait for an assessment and may be retried.</p>
-        <div class="hero-points" aria-label="Why Beamline">
+        <p class="lead">Send a package name, a download URL, a SHA-256 or the file itself. Get back a verdict judged against the false-positive rate you choose.</p>
+        <div class="hero-points" aria-label="Why this API">
           <article class="hero-point"><strong class="hero-point-title">Your false-positive policy</strong><p>Set <code>false_positive_budget</code> to match your risk tolerance, then use the measured <code>fires_at</code> level for any additional policy.</p></article>
           <article class="hero-point"><strong class="hero-point-title">Built for what is not known yet</strong><p>Analyze packages, exact downloads, and uploaded artifacts—not just files that already appear on a threat list.</p></article>
-          <article class="hero-point"><strong class="hero-point-title">Open-source foundation</strong><p>Beamline is based on the open-source <a href="https://atomdrift.org/">Atomdrift project</a>.</p></article>
+          <article class="hero-point"><strong class="hero-point-title">Open-source foundation</strong><p>Built on the open-source <a href="https://atomdrift.org/">Atomdrift project</a>.</p></article>
         </div>
-        <div class="facts"><span class="fact"><strong>Endpoint</strong> https://api.atomdrift.org</span><span class="fact"><strong>Auth</strong> Anonymous / Bearer Token</span><span class="fact"><strong>Formats</strong> JSON + NDJSON</span></div>
+        <div class="facts"><span class="fact"><strong>Endpoint</strong> ${origin}</span><span class="fact"><strong>Auth</strong> Anonymous / Bearer Token</span><span class="fact"><strong>Formats</strong> JSON + NDJSON</span></div>
         <table class="endpoint-table" aria-label="Endpoint summary"><thead><tr><th>Method</th><th>Route</th><th>Use it for</th></tr></thead><tbody>
           <tr><td>GET</td><td>/v1/lookup</td><td>Ask whether an artifact is already known.</td></tr>
           <tr><td>POST</td><td>/v1/analyze</td><td>Analyze a PURL, exact URL, or uploaded bytes.</td></tr>
           <tr><td>POST</td><td>/v1/flush</td><td>Forget every cached answer for an artifact. Token required.</td></tr>
         </tbody></table>
+        <p>Zero-Day plans use <code>api.atomdrift.com</code>; Community and Supporter plans, and calls without a token, use <code>api.atomdrift.org</code>. Send your token as <code>Authorization: Bearer …</code> to use your plan&rsquo;s quota; ${auth ? "these examples read it from <code>$ATOMDRIFT_TOKEN</code>" : "without one, calls are counted per IP address"}.</p>
         ${authRequired ? '<div class="note"><strong>Authentication is required.</strong> Send your key as <code>Authorization: Bearer …</code>.</div>' : ""}
       </section>
 
@@ -163,26 +180,26 @@ function docsHtml(authRequired) {
         <h3 id="lookup-purl"><a class="heading-link" href="#lookup-purl">PURL</a></h3>
         <div class="route-example"><code>GET /v1/lookup?purl=…</code></div>
         <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?purl=pkg%3Anpm%2Faxios%401.19.0">
-          <div class="request"><button class="run-button" type="button" aria-label="Run PURL lookup example">Run</button><pre><code>curl -sS \
-  "https://api.atomdrift.org/v1/lookup?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
+          <div class="request"><button class="run-button" type="button" aria-label="Run PURL lookup example">Run</button><pre><code>curl -sS${auth} \
+  "${origin}/v1/lookup?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
         <p class="muted">URL-encode PURLs. Repeat <code>purl</code> for up to 50 packages. One PURL returns an object; several return a list.</p>
-        <h3 id="lookup-url"><a class="heading-link" href="#lookup-url">Exact URL <span class="new-label">New</span></a></h3>
+        <h3 id="lookup-url"><a class="heading-link" href="#lookup-url">Exact URL</a></h3>
         <div class="route-example"><code>GET /v1/lookup?url=…</code></div>
         <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?url=https%3A%2F%2Fregistry.npmjs.org%2Faxios%2F-%2Faxios-1.19.0.tgz">
-          <div class="request"><button class="run-button" type="button" aria-label="Run exact URL lookup example">Run</button><pre><code>curl -sS --get \
+          <div class="request"><button class="run-button" type="button" aria-label="Run exact URL lookup example">Run</button><pre><code>curl -sS --get${auth} \
   --data-urlencode "url=https://registry.npmjs.org/axios/-/axios-1.19.0.tgz" \
-  "https://api.atomdrift.org/v1/lookup"</code></pre></div>
+  "${origin}/v1/lookup"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
         <p class="muted">URL-encode the <code>url</code> query parameter value; <code>--data-urlencode</code> does this for you.</p>
         <h3 id="lookup-sha256"><a class="heading-link" href="#lookup-sha256">SHA-256</a></h3>
         <div class="route-example"><code>GET /v1/lookup?sha256=…</code></div>
         <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?sha256=dd46efaa38534ef67370ac3ebc6151e4cf475fdb4bb68f8e2003b432d11d92c2">
-          <div class="request"><button class="run-button" type="button" aria-label="Run SHA-256 lookup example">Run</button><pre><code>curl -sS --get \
+          <div class="request"><button class="run-button" type="button" aria-label="Run SHA-256 lookup example">Run</button><pre><code>curl -sS --get${auth} \
   -d sha256=dd46efaa38534ef67370ac3ebc6151e4cf475fdb4bb68f8e2003b432d11d92c2 \
-  "https://api.atomdrift.org/v1/lookup"</code></pre></div>
+  "${origin}/v1/lookup"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
       </section>
@@ -192,45 +209,45 @@ function docsHtml(authRequired) {
         <h3 id="analyze-purl"><a class="heading-link" href="#analyze-purl">PURL</a></h3>
         <div class="route-example"><code>POST /v1/analyze?purl=…</code></div>
         <div class="runner" data-runner data-method="POST" data-stream data-path="/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.40.0">
-          <div class="request"><button class="run-button" type="button" aria-label="Run PURL analysis example">Run</button><pre><code>curl -sN -X POST \
-  "https://api.atomdrift.org/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.40.0"</code></pre></div>
+          <div class="request"><button class="run-button" type="button" aria-label="Run PURL analysis example">Run</button><pre><code>curl -sN -X POST${auth} \
+  "${origin}/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.40.0"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
-        <h3 id="analyze-url"><a class="heading-link" href="#analyze-url">Exact URL <span class="new-label">New</span></a></h3>
+        <h3 id="analyze-url"><a class="heading-link" href="#analyze-url">Exact URL</a></h3>
         <div class="route-example"><code>POST /v1/analyze?url=…</code></div>
         <div class="runner" data-runner data-method="POST" data-stream data-path="/v1/analyze?url=https%3A%2F%2Fregistry.npmjs.org%2Faxios%2F-%2Faxios-1.19.0.tgz">
-          <div class="request"><button class="run-button" type="button" aria-label="Run exact URL analysis example">Run</button><pre><code>curl -sN -X POST --get \
+          <div class="request"><button class="run-button" type="button" aria-label="Run exact URL analysis example">Run</button><pre><code>curl -sN -X POST --get${auth} \
   --data-urlencode "url=https://registry.npmjs.org/axios/-/axios-1.19.0.tgz" \
-  "https://api.atomdrift.org/v1/analyze"</code></pre></div>
+  "${origin}/v1/analyze"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
-        <p>Beamline fetches the exact URL and returns its SHA-256. The response includes a PURL when one is known.</p>
+        <p>The API fetches the exact URL and returns its SHA-256. The response includes a PURL when one is known.</p>
         <h3 id="refresh-sample"><a class="heading-link" href="#refresh-sample">Refresh a stored sample</a></h3>
         <div class="route-example"><code>POST /v1/analyze?sha256=…&amp;refresh=1</code></div>
-        <p>For a sample already held by Hopper, <code>refresh=1</code> skips Beamline's edge and KV cache reads. A current Scan-local verdict may answer immediately; otherwise Scan accepts Hopper's verdict only when it matches Scan's current traits version. If it does not, Scan fetches the sample and runs the normal analysis path. The result refills the ordinary caches, and <code>refresh</code> is not part of their key.</p>
+        <p><code>refresh=1</code> skips the cache for a sample we already hold. Its stored verdict is reused only if it came from the current rules; otherwise the sample is analyzed again. The result replaces the cached answer.</p>
         <h3 id="content-upload"><a class="heading-link" href="#content-upload">Upload bytes</a></h3>
         <div class="route-example"><code>POST /v1/analyze</code></div>
         <div class="runner" data-runner data-method="POST" data-stream data-upload data-path="/v1/analyze">
-          <div class="request"><button class="run-button" type="button" aria-label="Run content upload example">Run</button><pre><code>curl -sN -X POST \
+          <div class="request"><button class="run-button" type="button" aria-label="Run content upload example">Run</button><pre><code>curl -sN -X POST${auth} \
   --data-binary @sample.tgz \
   -H "Content-Type: application/octet-stream" \
-  "https://api.atomdrift.org/v1/analyze"</code></pre>
-          <div class="file-picker"><label for="beamline-file">Choose a local sample</label><input id="beamline-file" type="file"></div></div>
+  "${origin}/v1/analyze"</code></pre>
+          <div class="file-picker"><label for="sample-file">Choose a local sample</label><input id="sample-file" type="file"></div></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
         <p>Archives, binaries, and source are accepted. The default upload limit is 16 MiB.</p>
-        <p>Add <code>?full=1</code> to return the full result instead of the decision: the version 8 body Scan files in the corpus, as JSON lines. A header (<code>{"v":8,…,"files":N}</code>), then one line per file with its verdict and each juror's and scanner's opinion (the scanned artifact first, then up to 256 of its members), then one line per report. Progress lines come first while the analysis runs; the result begins at the line carrying <code>"v":8</code> and runs to the end of the response. Full results and compact decisions use separate cache entries.</p>
+        <p>Add <code>?full=1</code> for the full result instead of the decision, as JSON lines: a header (<code>{"v":8,…,"files":N}</code>), one line per file with its verdict and each detector&rsquo;s opinion (the artifact first, then up to 256 of its members), then one line per report. Progress lines come first; the result begins at the line carrying <code>"v":8</code>.</p>
       </section>
 
-      <section id="flush"><h2><a class="heading-link" href="#flush">Flush <span class="new-label">New</span></a></h2>
+      <section id="flush"><h2><a class="heading-link" href="#flush">Flush</a></h2>
         <p><code>POST /v1/flush</code> drops every cached answer for one artifact. Name it with <code>?purl=</code>, <code>?url=</code>, or <code>?sha256=</code> — whichever you have. Nothing is re-analyzed; the next lookup or analyze starts from scratch.</p>
         <p>Flush needs a bearer token even where the rest of the API is open: without one it is a <code>401</code>.</p>
         <div class="route-example"><code>POST /v1/flush?purl=…</code></div>
         <div class="runner">
           <pre><code>curl -X POST \
-  -H "Authorization: Bearer $TOKEN" \
-  "https://api.atomdrift.org/v1/flush?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
-        <p>An artifact is filed under more than one key: one per <a href="#follow">follow policy</a>, one per response shape, and one per name that reaches it. A flush clears all of them, then follows the answers it found to the artifact's other names — its digest, its download URL, the PURL Scan normalized it to — and clears those too. The response reports what it reached.</p>
+  -H "Authorization: Bearer $ATOMDRIFT_TOKEN" \
+  "${origin}/v1/flush?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
+        <p>An artifact is filed under more than one key: one per <a href="#follow">follow policy</a>, one per response shape, and one per name that reaches it. A flush clears all of them, then follows the answers it found to the artifact's other names — its digest, its download URL, the PURL it was normalized to — and clears those too. The response reports what it reached.</p>
         <p>Flushing something that was never cached is not an error. It returns <code>200</code> with <code>keys_dropped: 0</code>.</p>
       </section>
 
@@ -244,15 +261,15 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
         <p>Use a whole number from 0 to 3000. We recommend 1 to 250. The response field <code>fires_at</code> is the tightest budget at which the artifact is hostile. Severity is <code>hostile</code> at or below the requested budget, <code>suspicious</code> above it through 3000, and <code>benign</code> above 3000 or at <code>-1</code>.</p>
       </section>
 
-      <section id="follow"><h2><a class="heading-link" href="#follow">Following references <span class="new-label">New</span></a></h2>
-        <p><code>?follow=</code> controls what Beamline retrieves from inside the requested artifact. The artifact itself is always analyzed.</p>
+      <section id="follow"><h2><a class="heading-link" href="#follow">Following references</a></h2>
+        <p><code>?follow=</code> controls what the API retrieves from inside the requested artifact. The artifact itself is always analyzed.</p>
         <table class="endpoint-table" aria-label="Follow policy values and defaults"><thead><tr><th>Value</th><th>Retrieves</th><th>Default for</th></tr></thead><tbody>
           <tr><td>none</td><td>Nothing else.</td><td>URL</td></tr><tr><td>dependencies</td><td>Dependencies in manifests and lockfiles.</td><td>—</td></tr><tr><td>references</td><td>Packages and URLs in install or download commands.</td><td>PURL, SHA-256</td></tr><tr><td>ci-actions</td><td>Third-party CI actions and their dependencies.</td><td>—</td></tr><tr><td>all</td><td>Everything above.</td><td>Upload</td></tr>
         </tbody></table>
-        <pre><code>curl -sN -X POST --get \
+        <pre><code>curl -sN -X POST --get${auth} \
   --data-urlencode "purl=pkg:npm/axios@1.19.0" \
   -d follow=all \
-  "https://api.atomdrift.org/v1/analyze"</code></pre>
+  "${origin}/v1/analyze"</code></pre>
         <p>Omit <code>?follow=</code> to use the default above.</p>
       </section>
 
@@ -267,14 +284,14 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
   "engine_version": "2.8.0",
   "analyzed_at": "2026-08-23T11:48:00Z"
 }</code></pre>
-        <p><code>status</code> describes whether Beamline has an assessment; <code>severity</code> describes that assessment. A response is factual and does not choose whether your system should proceed. Fields with no value are omitted to save bandwidth:</p>
+        <p><code>status</code> describes whether there is an assessment; <code>severity</code> describes that assessment. A response is factual and does not choose whether your system should proceed. Fields with no value are omitted to save bandwidth:</p>
         <ul class="meanings">
           <li><code>status: "analyzed"</code> means <code>severity</code> was derived from <code>fires_at</code> and the requested budget.</li>
           <li><code>status: "unanalyzed"</code> means nobody has analyzed the artifact; severity is <code>unknown</code>.</li>
-          <li><code>status: "unavailable"</code> means Beamline could not answer; severity is <code>unknown</code>. <code>cause</code> says which outage it was: <code>saturated</code> and <code>mixed</code> are worth retrying with backoff, <code>unreachable</code> and <code>no_workers</code> are not.</li>
+          <li><code>status: "unavailable"</code> means the API could not answer; severity is <code>unknown</code>. <code>cause</code> says which outage it was: <code>saturated</code> and <code>mixed</code> are worth retrying with backoff, <code>unreachable</code> and <code>no_workers</code> are not.</li>
         </ul>
         <p>For streaming analysis, the terminal line contains <code>status</code>, or with <code>full=1</code> the result begins at the line carrying <code>"v":8</code> and every line after it belongs to it. Other lines report progress. Retry if the stream ends without a terminal line.</p>
-        <p>A <code>{"state":"resumed"}</code> line means the scan worker was lost mid-run and Beamline moved the run to another one. It is progress, not an answer: keep reading. Phases restart after it; elapsed times do not go backwards.</p>
+        <p>A <code>{"state":"resumed"}</code> line means the worker analyzing it was lost mid-run and the run moved to another one. It is progress, not an answer: keep reading. Phases restart after it; elapsed times do not go backwards.</p>
       </section>
 
       <section id="use-cases"><h2><a class="heading-link" href="#use-cases">Use cases</a></h2>
@@ -289,11 +306,11 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
 
         <section aria-labelledby="transparent-proxy"><h3 id="transparent-proxy"><a class="heading-link" href="#transparent-proxy">Transparent proxy integration</a></h3>
           <p>Keep proxy integrations narrow:</p>
-          <ol class="steps"><li><strong>Use <code>?url=</code>.</strong> Send the exact URL already resolved by the proxy.</li><li><strong>Choose <code>?follow=</code>.</strong> Use <code>?follow=none</code> when the proxy sees every download. If it sees only a subset of commands, such as curl or npm, consider <code>?follow=references</code>. Beamline will also analyze packages and URLs named by install or download commands, which can catch a package that downloads malware later.</li><li><strong>Whitelist domains.</strong> For privacy reasons, never forward arbitrary user-supplied URLs or URLs containing credentials or private query data.</li></ol>
-          <pre><code>curl -sN -X POST --get \
+          <ol class="steps"><li><strong>Use <code>?url=</code>.</strong> Send the exact URL already resolved by the proxy.</li><li><strong>Choose <code>?follow=</code>.</strong> Use <code>?follow=none</code> when the proxy sees every download. If it sees only a subset of commands, such as curl or npm, consider <code>?follow=references</code>. The API will also analyze packages and URLs named by install or download commands, which can catch a package that downloads malware later.</li><li><strong>Whitelist domains.</strong> For privacy reasons, never forward arbitrary user-supplied URLs or URLs containing credentials or private query data.</li></ol>
+          <pre><code>curl -sN -X POST --get${auth} \
   --data-urlencode "url=${"${EXACT_URL}"}" \
   --data "follow=none" \
-  "https://api.atomdrift.org/v1/analyze"</code></pre>
+  "${origin}/v1/analyze"</code></pre>
           <p class="muted">Keep the returned <code>sha256</code> and cache the result too.</p>
         </section>
       </section>
@@ -306,7 +323,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
     "message": "url must be an absolute http or https URL with no credentials in it."
   }
 }</code></pre>
-        <p><code>400</code> means the request is invalid. <code>401</code> means a bearer token is required or invalid. <code>413</code> means too many packages or an oversized upload. <code>429</code> with code <code>quota_exceeded</code> means your daily quota is spent: 1,024 requests a UTC day without a token, more with one from <a href="https://dash.isotope13.io/">dash.isotope13.io</a>; wait out <code>Retry-After</code>. Any other <code>429</code> means capacity is temporarily full; retry with backoff. If Beamline cannot answer about an artifact, it returns <code>200</code> with <code>status: "unavailable"</code>.</p>
+        <p><code>400</code> means the request is invalid. <code>401</code> means a bearer token is required or invalid. <code>413</code> means too many packages or an oversized upload. <code>429</code> with code <code>quota_exceeded</code> means your daily quota is spent: 1,024 requests a UTC day without a token, more with one from <a href="${CONSOLE}">console.atomdrift.com</a>; wait out <code>Retry-After</code>. Any other <code>429</code> means capacity is temporarily full; retry with backoff. If the API cannot answer about an artifact, it returns <code>200</code> with <code>status: "unavailable"</code>.</p>
       </section>
 
       <section id="support" class="footer"><h2><a class="heading-link" href="#support">Support</a></h2><p>Need help? Have a suggestion? Reach out to <a href="mailto:support@isotope13.io">support@isotope13.io</a>.</p><p class="muted"><a href="https://github.com/atomdrift-project/beamline">Source on GitHub</a> · <a href="https://github.com/atomdrift-project/beamline/blob/main/API.md">Full API reference</a> · <a href="https://lab.atomdrift.org/">Sample data</a></p></section>
@@ -419,10 +436,11 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
 /**
  * @param {boolean} [authRequired=false] - whether the deployment gates its API,
  *   which decides what the page tells a reader about sending a key
+ * @param {string} [host] - the hostname the page was asked for
  * @returns {Response}
  */
-export function docsResponse(authRequired = false) {
-  return new Response(docsHtml(authRequired), {
+export function docsResponse(authRequired = false, host = "") {
+  return new Response(docsHtml(authRequired, host === new URL(COMMERCIAL).hostname ? COMMERCIAL : PROJECT), {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",

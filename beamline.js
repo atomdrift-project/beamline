@@ -446,7 +446,7 @@ async function fingerprint(token) {
 // the counter must not become an outage of the API.
 const QUOTA_DAY_MS = 86_400_000;
 const QUOTA_WAIT_MS = 1_000;
-const QUOTA_DASH = "https://dash.isotope13.io/";
+const QUOTA_DASH = "https://console.atomdrift.com/";
 const QUOTA_SUPPORT = "support@isotope13.io";
 // Half of Community, so a free token is always worth getting. Public uploads
 // are 5 a day without a token, on paper only: nothing counts uploads yet.
@@ -798,7 +798,7 @@ async function dispatch(request, env, host, caller) {
   // authenticate before having a token.
   if (url.pathname === "/") {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return docsResponse(Boolean((env.BEAMLINE_TOKEN || "").trim()));
+    return docsResponse(Boolean((env.BEAMLINE_TOKEN || "").trim()), url.hostname);
   }
 
   // identify() has already decided whether this token is one of ours or a

@@ -103,7 +103,8 @@ test("GET / serves the public API documentation", async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type"), /^text\/html/);
   const body = await res.text();
-  assert.match(body, /Beamline API/);
+  assert.match(body, /<title>Atomdrift API/);
+  assert.doesNotMatch(body, /Beamline|Hopper|\bScan\b/, "no internal names");
   assert.match(body, /Find 0-day malware in the software supply chain/);
   assert.match(body, /class="hero-points"/);
   assert.match(body, /false_positive_budget/);
@@ -119,9 +120,9 @@ test("GET / serves the public API documentation", async () => {
   assert.match(body, /<code>\?follow=references<\/code>/);
   assert.match(body, /downloads malware later/);
   assert.match(body, /mailto:support@isotope13\.io/);
-  // Bump this when a badge is added or retired — it is here so a stale "New"
-  // on a two-year-old section gets noticed.
-  assert.equal((body.match(/class="new-label"/g) || []).length, 4);
+  // Nearly every reader is new to all of it, so no section is marked new.
+  assert.doesNotMatch(body, /new-label/);
+  assert.match(body, /<a class="token-link" href="https:\/\/console\.atomdrift\.com\/">Get a token<\/a>/);
   assert.equal((body.match(/class="heading-link"/g) || []).length, (body.match(/<h[123](?:\s|>)/g) || []).length);
   assert.match(body, /href="#lookup-url"/);
   assert.match(body, /href="#content-upload"/);
@@ -135,7 +136,7 @@ test("GET / serves the public API documentation", async () => {
   assert.doesNotMatch(body, /Runnable curl|class="runbar"/);
   assert.match(body, /class="response"/);
   assert.match(body, /class="meanings"/);
-  assert.match(body, /<code>status<\/code> describes whether Beamline has an assessment/);
+  assert.match(body, /<code>status<\/code> describes whether there is an assessment/);
   assert.match(body, /status: "analyzed"/);
   assert.match(body, /terminal line contains <code>status<\/code>, or with <code>full=1<\/code> the result begins at the line carrying <code>"v":8<\/code>/);
   assert.match(body, /runner\.has-response/);
@@ -150,6 +151,28 @@ test("GET / serves the public API documentation", async () => {
   assert.match(body, /grid-template-columns:136px minmax\(0,1fr\)/);
   assert.match(body, /p \{[^}]*max-width:none/);
   assert.doesNotMatch(body, /healthz/);
+});
+
+// One page, two names: a reader copies examples that call the host they are
+// reading, and is told which host their plan uses and where to get a token.
+test("GET / names the host it is served from in every example", async () => {
+  for (const [host, origin] of [
+    ["api.atomdrift.com", "https://api.atomdrift.com"],
+    ["api.atomdrift.org", "https://api.atomdrift.org"],
+    ["beamline", "https://api.atomdrift.org"],
+  ]) {
+    const body = await (await handle(new Request(`https://${host}/`), {}, {})).text();
+    const named = new Set(body.match(/https:\/\/api\.atomdrift\.(?:com|org)(?=["/<\s])/g));
+    assert.deepEqual([...named], [origin], host);
+    assert.match(body, new RegExp(`<strong>Endpoint</strong> ${origin.replaceAll(".", "\\.")}<`));
+    assert.match(body, /Zero-Day plans use <code>api\.atomdrift\.com<\/code>; Community and Supporter plans, and calls without a token, use <code>api\.atomdrift\.org<\/code>\. Send your token as <code>Authorization: Bearer …<\/code> to use your plan&rsquo;s quota;/);
+    assert.match(body, origin.endsWith(".com") ? /these examples read it from <code>\$ATOMDRIFT_TOKEN<\/code>\./ : /without one, calls are counted per IP address\./);
+    assert.doesNotMatch(body, /dash\.isotope13\.io/);
+    // A Zero-Day plan's examples send its token; elsewhere they run without one.
+    const examples = body.match(/<code>curl [^<]*<\/code>/g);
+    const sent = examples.filter((example) => example.includes('-H "Authorization: Bearer $ATOMDRIFT_TOKEN"'));
+    assert.equal(sent.length, origin.endsWith(".com") ? examples.length : 1, host);
+  }
 });
 
 test("GET / describes an open deployment as unauthenticated", async () => {
@@ -5889,7 +5912,7 @@ test("quota: each tier is counted per org at its own limit, and told how to upgr
       error.message,
       tier === "oem" || tier === "internal"
         ? `${want.name}-tier quota exceeded, contact support@isotope13.io`
-        : `${want.name}-tier quota exceeded, visit https://dash.isotope13.io/ to upgrade`,
+        : `${want.name}-tier quota exceeded, visit https://console.atomdrift.com/ to upgrade`,
     );
     const retry = Number(res.headers.get("retry-after"));
     assert.ok(retry >= 89 && retry <= 90, `retry-after ${retry}`);
@@ -5918,7 +5941,7 @@ test("quota: anonymous callers are counted by address and told to get a token", 
   assert.equal(_test.ANONYMOUS_QUOTA, 1_024);
   assert.equal(
     (await res.json()).error.message,
-    "anonymous quota exceeded, visit https://dash.isotope13.io/ for a token",
+    "anonymous quota exceeded, visit https://console.atomdrift.com/ for a token",
   );
 });
 

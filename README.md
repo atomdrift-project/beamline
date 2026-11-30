@@ -87,7 +87,7 @@ The deploy recipe turns that ID into the `BEAMLINE_KV` binding for Wrangler.
 
 ## Customers
 
-Beamline does not own customers; [dash](https://dash.isotope13.io) does. Dash
+Beamline does not own customers; [dash](https://console.atomdrift.com) does. Dash
 writes `tok:<token>` into a token namespace when a customer mints or revokes
 one, and beamline reads it — nothing here writes it. Pass that namespace's id
 as `TOKENS` to `make deploy-cf` and a bearer token resolves to an org and a
