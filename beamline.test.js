@@ -138,7 +138,7 @@ test("GET / serves the public API documentation", async () => {
   assert.match(body, /class="meanings"/);
   assert.match(body, /<code>status<\/code> describes whether there is an assessment/);
   assert.match(body, /status: "analyzed"/);
-  assert.match(body, /terminal line contains <code>status<\/code>, or with <code>full=1<\/code> the result begins at the line carrying <code>"v":8<\/code>/);
+  assert.match(body, /When streaming, the last line carries <code>status<\/code>; earlier lines report progress\./);
   assert.match(body, /runner\.has-response/);
   assert.match(body, /runner\.hasAttribute\("data-stream"\) \? output\.scrollHeight : 0/);
   assert.match(body, /data-path="\/v1\/lookup\?url=/);
@@ -189,6 +189,9 @@ test("GET /docs.html is the reference without the page around it", async () => {
     assert.match(body, /^\s*<aside class="toc"/);
     assert.match(body, /<section id="lookup">/);
     assert.match(body, /<section id="errors">/);
+    // Already chosen there: the host, and a token in every example.
+    assert.doesNotMatch(body, /Zero-Day plans use|Anonymous \/ Bearer Token|Full API reference|Start here/);
+    assert.match(body, /<p>Examples read your token from <code>\$ATOMDRIFT_TOKEN<\/code>\.<\/p>/);
     // Nothing that runs, and nothing that belongs to a page of its own.
     assert.doesNotMatch(body, /<script|<style|<main|<h1|<html|<header|run-button|file-picker|class="response"|hero-point|eyebrow/);
     // Whoever reads it there has an account, so every example sends a token.

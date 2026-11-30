@@ -45,7 +45,7 @@ function docsContent(authRequired, origin, auth) {
       </section>
 
       <section id="lookup"><h2><a class="heading-link" href="#lookup">Lookup</a></h2>
-        <p><code>GET /v1/lookup</code> returns what we already know. It never starts an analysis. Ask with a <a href="https://github.com/package-url/purl-spec">PURL</a>, an exact URL, or a SHA-256.</p>
+        <p><code>GET /v1/lookup</code> returns what we already know. It never starts an analysis.</p>
         <h3 id="lookup-purl"><a class="heading-link" href="#lookup-purl">PURL</a></h3>
         <div class="route-example"><code>GET /v1/lookup?purl=…</code></div>
         <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?purl=pkg%3Anpm%2Faxios%401.19.0">
@@ -62,7 +62,7 @@ function docsContent(authRequired, origin, auth) {
   "${origin}/v1/lookup"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
-        <p class="muted">URL-encode the <code>url</code> query parameter value; <code>--data-urlencode</code> does this for you.</p>
+        <p class="muted">URL-encode the value; <code>--data-urlencode</code> does it for you.</p>
         <h3 id="lookup-sha256"><a class="heading-link" href="#lookup-sha256">SHA-256</a></h3>
         <div class="route-example"><code>GET /v1/lookup?sha256=…</code></div>
         <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?sha256=dd46efaa38534ef67370ac3ebc6151e4cf475fdb4bb68f8e2003b432d11d92c2">
@@ -104,30 +104,29 @@ function docsContent(authRequired, origin, auth) {
           <div class="file-picker"><label for="sample-file">Choose a local sample</label><input id="sample-file" type="file"></div></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
-        <p>Archives, binaries, and source are accepted. The default upload limit is 16 MiB.</p>
+        <p>Archives, binaries and source, up to 16 MiB.</p>
         <p>Add <code>?full=1</code> for the full result instead of the decision, as JSON lines: a header (<code>{"v":8,…,"files":N}</code>), one line per file with its verdict and each detector&rsquo;s opinion (the artifact first, then up to 256 of its members), then one line per report. Progress lines come first; the result begins at the line carrying <code>"v":8</code>.</p>
       </section>
 
       <section id="flush"><h2><a class="heading-link" href="#flush">Flush</a></h2>
-        <p><code>POST /v1/flush</code> drops every cached answer for one artifact. Name it with <code>?purl=</code>, <code>?url=</code>, or <code>?sha256=</code> — whichever you have. Nothing is re-analyzed; the next lookup or analyze starts from scratch.</p>
-        <p>Flush needs a bearer token even where the rest of the API is open: without one it is a <code>401</code>.</p>
+        <p><code>POST /v1/flush</code> drops every cached answer for one artifact. Name it with <code>?purl=</code>, <code>?url=</code> or <code>?sha256=</code>. Nothing is re-analyzed until you ask again.</p>
         <div class="route-example"><code>POST /v1/flush?purl=…</code></div>
         <div class="runner">
           <pre><code>curl -X POST \
   -H "Authorization: Bearer $ATOMDRIFT_TOKEN" \
   "${origin}/v1/flush?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
-        <p>An artifact is filed under more than one key: one per <a href="#follow">follow policy</a>, one per response shape, and one per name that reaches it. A flush clears all of them, then follows the answers it found to the artifact's other names — its digest, its download URL, the PURL it was normalized to — and clears those too. The response reports what it reached.</p>
-        <p>Flushing something that was never cached is not an error. It returns <code>200</code> with <code>keys_dropped: 0</code>.</p>
+        <p>A flush clears the answer under every name the artifact has (its PURL, download URL and SHA-256) and for every <a href="#follow">follow policy</a>. The response reports what it cleared.</p>
+        <p>Flushing something never cached returns <code>200</code> with <code>keys_dropped: 0</code>.</p>
       </section>
 
       <section id="false-positive-budget"><h2><a class="heading-link" href="#false-positive-budget">False-positive budget</a></h2>
-        <p><code>false_positive_budget</code> sets the false-positive rate you accept, measured per 100 million benign files. It defaults to 25 and controls the returned <code>severity</code>. We recommend choosing 1–250; values through 3000 are accepted because 3000 is the suspicious ceiling.</p>
+        <p><code>false_positive_budget</code> sets the false-positive rate you accept, measured per 100 million benign files, and decides the returned <code>severity</code>. Use a whole number from 0 to 3000; the default is 25, and we recommend 1–250.</p>
         <pre><code>GET /v1/lookup?purl=…&amp;false_positive_budget=25
 POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
         <table class="endpoint-table" aria-label="False-positive budget examples"><thead><tr><th>Value</th><th>Behavior</th></tr></thead><tbody>
           <tr><td>0</td><td>Block only when <code>fires_at</code> is 0.</td></tr><tr><td>25</td><td>Block when <code>fires_at</code> is 0–25. Default.</td></tr><tr><td>250</td><td>Recommended upper end; block when <code>fires_at</code> is 0–250.</td></tr>
         </tbody></table>
-        <p>Use a whole number from 0 to 3000. We recommend 1 to 250. The response field <code>fires_at</code> is the tightest budget at which the artifact is hostile. Severity is <code>hostile</code> at or below the requested budget, <code>suspicious</code> above it through 3000, and <code>benign</code> above 3000 or at <code>-1</code>.</p>
+        <p><code>fires_at</code> in the response is the tightest budget at which the artifact is hostile. Severity is <code>hostile</code> at or below your budget, <code>suspicious</code> above it through 3000, and <code>benign</code> above 3000 or at <code>-1</code>.</p>
       </section>
 
       <section id="follow"><h2><a class="heading-link" href="#follow">Following references</a></h2>
@@ -139,7 +138,6 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
   --data-urlencode "purl=pkg:npm/axios@1.19.0" \
   -d follow=all \
   "${origin}/v1/analyze"</code></pre>
-        <p>Omit <code>?follow=</code> to use the default above.</p>
       </section>
 
       <section id="response"><h2><a class="heading-link" href="#response">Response</a></h2>
@@ -153,14 +151,14 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
   "engine_version": "2.8.0",
   "analyzed_at": "2026-08-23T11:48:00Z"
 }</code></pre>
-        <p><code>status</code> describes whether there is an assessment; <code>severity</code> describes that assessment. A response is factual and does not choose whether your system should proceed. Fields with no value are omitted to save bandwidth:</p>
+        <p><code>status</code> describes whether there is an assessment; <code>severity</code> describes that assessment. Fields with no value are omitted.</p>
         <ul class="meanings">
           <li><code>status: "analyzed"</code> means <code>severity</code> was derived from <code>fires_at</code> and the requested budget.</li>
           <li><code>status: "unanalyzed"</code> means nobody has analyzed the artifact; severity is <code>unknown</code>.</li>
           <li><code>status: "unavailable"</code> means the API could not answer; severity is <code>unknown</code>. <code>cause</code> says which outage it was: <code>saturated</code> and <code>mixed</code> are worth retrying with backoff, <code>unreachable</code> and <code>no_workers</code> are not.</li>
         </ul>
-        <p>For streaming analysis, the terminal line contains <code>status</code>, or with <code>full=1</code> the result begins at the line carrying <code>"v":8</code> and every line after it belongs to it. Other lines report progress. Retry if the stream ends without a terminal line.</p>
-        <p>A <code>{"state":"resumed"}</code> line means the worker analyzing it was lost mid-run and the run moved to another one. It is progress, not an answer: keep reading. Phases restart after it; elapsed times do not go backwards.</p>
+        <p>When streaming, the last line carries <code>status</code>; earlier lines report progress. Retry if the stream ends without it.</p>
+        <p>A <code>{"state":"resumed"}</code> line means the analysis moved to another worker; keep reading. Phases restart, elapsed time does not.</p>
       </section>
 
       <section id="use-cases"><h2><a class="heading-link" href="#use-cases">Use cases</a></h2>
@@ -170,12 +168,11 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
           <table class="endpoint-table" aria-label="CI actions by status"><thead><tr><th>Status</th><th>CI action</th></tr></thead><tbody>
             <tr><td>analyzed</td><td>Compare <code>fires_at</code> with your budget.</td></tr><tr><td>unanalyzed</td><td>Apply your unknown-artifact policy.</td></tr><tr><td>unavailable</td><td>Retry with backoff when <code>cause</code> is <code>saturated</code> or <code>mixed</code>; otherwise apply your outage policy.</td></tr>
           </tbody></table>
-          <p class="muted">A stream that ends before a status is not an answer. Retry it. Keep the returned <code>sha256</code> with the build record.</p>
+          <p class="muted">Keep the returned <code>sha256</code> with the build record.</p>
         </section>
 
         <section aria-labelledby="transparent-proxy"><h3 id="transparent-proxy"><a class="heading-link" href="#transparent-proxy">Transparent proxy integration</a></h3>
-          <p>Keep proxy integrations narrow:</p>
-          <ol class="steps"><li><strong>Use <code>?url=</code>.</strong> Send the exact URL already resolved by the proxy.</li><li><strong>Choose <code>?follow=</code>.</strong> Use <code>?follow=none</code> when the proxy sees every download. If it sees only a subset of commands, such as curl or npm, consider <code>?follow=references</code>. The API will also analyze packages and URLs named by install or download commands, which can catch a package that downloads malware later.</li><li><strong>Whitelist domains.</strong> For privacy reasons, never forward arbitrary user-supplied URLs or URLs containing credentials or private query data.</li></ol>
+          <ol class="steps"><li><strong>Use <code>?url=</code>.</strong> Send the exact URL already resolved by the proxy.</li><li><strong>Choose <code>?follow=</code>.</strong> Use <code>?follow=none</code> when the proxy sees every download. If it sees only some commands, such as curl or npm, use <code>?follow=references</code>: it also analyzes packages and URLs named by install or download commands, which catches a package that downloads malware later.</li><li><strong>Allowlist domains.</strong> Never forward arbitrary user-supplied URLs, or URLs with credentials or private query data.</li></ol>
           <pre><code>curl -sN -X POST --get${auth} \
   --data-urlencode "url=${"${EXACT_URL}"}" \
   --data "follow=none" \
@@ -195,7 +192,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
         <p><code>400</code> means the request is invalid. <code>401</code> means a bearer token is required or invalid. <code>413</code> means too many packages or an oversized upload. <code>429</code> with code <code>quota_exceeded</code> means your daily quota is spent: 1,024 requests a UTC day without a token, more with one from <a href="${CONSOLE}">console.atomdrift.com</a>; wait out <code>Retry-After</code>. Any other <code>429</code> means capacity is temporarily full; retry with backoff. If the API cannot answer about an artifact, it returns <code>200</code> with <code>status: "unavailable"</code>.</p>
       </section>
 
-      <section id="support" class="footer"><h2><a class="heading-link" href="#support">Support</a></h2><p>Need help? Have a suggestion? Reach out to <a href="mailto:support@isotope13.io">support@isotope13.io</a>.</p><p class="muted"><a href="https://github.com/atomdrift-project/beamline">Source on GitHub</a> · <a href="https://github.com/atomdrift-project/beamline/blob/main/API.md">Full API reference</a> · <a href="https://lab.atomdrift.org/">Sample data</a></p></section>
+      <section id="support" class="footer"><h2><a class="heading-link" href="#support">Support</a></h2><p>Questions and suggestions: <a href="mailto:support@isotope13.io">support@isotope13.io</a>.</p><p class="muted"><a href="https://github.com/atomdrift-project/beamline">Source on GitHub</a> · <a href="https://github.com/atomdrift-project/beamline/blob/main/API.md">Full API reference</a> · <a href="https://lab.atomdrift.org/">Sample data</a></p></section>
     </main>`;
 }
 
@@ -213,6 +210,10 @@ function docsFragment(origin) {
     .replace(/<button class="run-button"[^>]*>Run<\/button>/g, "")
     .replace(/<div class="file-picker">[\s\S]*?<\/div>/g, "")
     .replace(/<div class="response">[\s\S]*?<\/pre><\/div>/g, "")
+    .replace('<span class="fact"><strong>Auth</strong> Anonymous / Bearer Token</span>', "")
+    .replace(/<p>Zero-Day plans use [\s\S]*?<\/p>/, "<p>Examples read your token from <code>$ATOMDRIFT_TOKEN</code>.</p>")
+    .replace('<a href="#start">Start here</a>', '<a href="#start">Routes</a>')
+    .replace(/ · <a href="[^"]*API\.md">Full API reference<\/a>/, "")
     // The console's page has its own <main>.
     .replace('<main class="content">', '<div class="content">')
     .replace("</main>", "</div>");
