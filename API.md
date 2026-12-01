@@ -389,15 +389,13 @@ must therefore be read by presence, not by expecting a `null` placeholder.
 | `sha256` | string | The exact bytes analyzed; omitted when absent. |
 | `severity` | string | `benign`, `suspicious`, `hostile`, `dual-use`, or `unknown`; computed from `fires_at` and the requested budget, except `dual-use`, which a review sets. |
 | `fires_at` | int | Tightest budget at which this grades hostile; omitted when no level applies. |
-| `own_fires_at` | int | The analysis's own level, before threat-feed citations or referenced artifacts tightened it into `fires_at`; omitted when nothing analyzed it. |
 | `reason` | string | One sentence from the analysis, when we have one; omitted otherwise. A review does not replace it. |
 | `label` | string | A person's ruling on these exact bytes: `good` (cleared; `fires_at` is `-1`), `bad` (confirmed malicious; `fires_at` is `0`), or `dual-use` (legitimate, but capable of misuse; `fires_at` stays as measured). Omitted when no review settled them. |
 | `cause` | string | Why we could not answer; present only on `unavailable`. |
 | `findings` | array | At most three, worst first. Empty unless one fired. |
 | `engine_version` | string | Scanner build that produced it; omitted when absent. |
 | `traits_version` | string | Traits revision it was reached under; omitted when the answer names none, which means rules you cannot identify, not your own. |
-| `traits_at` | string | RFC 3339; when that traits revision was committed. Omitted when not known. |
-| `feed` | string | `oss`, `supporter`, or `zero-day`: the rule feed that revision came from. Omitted when not known. |
+| `traits_at` | string | RFC 3339; when that traits revision's rules were written, the same way on every feed: later than yours means newer rules. Omitted when not known. |
 | `analyzed_at` | string | RFC 3339; omitted when absent. |
 | `schema` | int | The version of this shape; see [schema and min_schema](#schema-and-min_schema). |
 
@@ -430,14 +428,14 @@ sentence to parse. `good` and `bad` set the level (`-1` and `0`), so
 the severity follows. `dual-use` leaves the level as measured and is its own
 severity at every budget: the artifact does what it looks like, a person judged
 it legitimate, and whether that is acceptable is your policy to set.
-`own_fires_at`, `reason` and `findings` still say what the analysis found, so
-a ruling that confirms the analysis can be told from one that overturns it.
+`reason` and `findings` still say what the analysis found, so a ruling that
+confirms the analysis can be told from one that overturns it.
 
 ### schema and min_schema
 
 Every answer names `schema`, the version of its shape: `2` today, and `1` for
-an answer that names none. It rises only by adding a field or a value, so code
-written against an earlier schema still reads a later one.
+an answer that names none. From 2 on it rises only by adding a field or a
+value, so code written against an earlier schema still reads a later one.
 
 `min_schema` is the oldest shape you read. Pass it to either route and an
 answer held from before that shape is not served: we ask again, and the newer
@@ -447,7 +445,7 @@ served. A value that is not a whole number is rejected.
 | `schema` | |
 | --- | --- |
 | `1` | The original shape. |
-| `2` | A review is `label`; `reason` is never a review's sentence. |
+| `2` | `fires_at` is the level; `label` and `findings` say why. A review is `label`, never a sentence in `reason`; outside evidence is an `intel/` finding. `own_fires_at` and `feed` are gone: `traits_at` dates rules the same way on every feed. |
 
 ### findings
 
@@ -499,7 +497,11 @@ did. A finding names the evidence:
 
 Ids under `intel/` describe where a claim came from rather than what an
 artifact does, which is why they are namespaced apart from the analyzer's own
-taxonomy. `fires_at` follows how much independent agreement there is: several
+taxonomy: `intel/feed/…` is a threat-feed citation, and `intel/reference/…`
+a hostile dependency, URL or file the artifact points at or holds, named in
+its `desc` ("Depends on pkg:npm/evil@1.0.0, which atomscan holds hostile.").
+With `label`, findings say why `fires_at` is what it is, so a hostile answer
+always names its reason. `fires_at` follows how much independent agreement there is: several
 unrelated operators reach a tighter level than one, and a feed that publishes
 adjudicated reports reaches a tighter one than a detector's prediction. Feeds
 that share a corpus count once — two mirrors of one advisory database are one

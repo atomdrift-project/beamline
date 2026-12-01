@@ -538,8 +538,8 @@ async function gunzip(u8) {
 // that the shape never moves, so a field appearing or vanishing is a defect
 // rather than a variation.
 const V1_FIELDS = new Set([
-  "status", "purl", "url", "sha256", "severity", "fires_at", "own_fires_at", "reason", "label", "findings",
-  "engine_version", "traits_version", "traits_at", "feed", "analyzed_at", "cause", "schema",
+  "status", "purl", "url", "sha256", "severity", "fires_at", "reason", "label", "findings",
+  "engine_version", "traits_version", "traits_at", "analyzed_at", "cause", "schema",
 ]);
 const V1_STATUSES = new Set(["analyzed", "unanalyzed", "unavailable"]);
 // Why we could not answer. An outage that does not say is one a caller cannot
