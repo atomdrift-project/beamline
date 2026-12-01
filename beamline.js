@@ -973,6 +973,7 @@ const GRID_MAX_LEVEL = 25000;
 async function handleV1Lookup(env, ctx, url) {
   const budgetRaw = url.searchParams.get("false_positive_budget");
   const budget = parseFalsePositiveBudget(budgetRaw);
+  const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const purls = url.searchParams.getAll("purl").map((value) => normalizePurl(value)).filter(Boolean);
   const urls = url.searchParams.getAll("url").map((value) => value.trim()).filter(Boolean);
   const shas = url.searchParams.getAll("sha256").map((value) => value.trim().toLowerCase()).filter(Boolean);
@@ -1017,6 +1018,9 @@ async function handleV1Lookup(env, ctx, url) {
       `false_positive_budget must be a whole number from 0 to 3000, not ${JSON.stringify(budgetRaw)}.`,
     );
   }
+  if (minSchema === null) {
+    return v1Error(400, "invalid_min_schema", "min_schema must be a whole number.");
+  }
   // Refused rather than quietly replaced by the default: a caller who meant to
   // loosen their budget and got the strict one back would see verdicts they
   // never asked for, with nothing in the response to say why.
@@ -1044,7 +1048,7 @@ async function handleV1Lookup(env, ctx, url) {
     // policy at all. Decisions are one small object.
     const document = found ? await found.text().catch(() => null) : null;
     return document ? { document, response: found } : null;
-  });
+  }, minSchema);
   if (hit) {
     const { document, policy: served } = hit;
     const body = v1BudgetedBody(document, budget, locator, true);
@@ -1069,7 +1073,7 @@ async function handleV1Lookup(env, ctx, url) {
     const stored = await fullestAnswer(follow.value, candidates, async (policy) => {
       const document = await kvGet(env, v1CachePath(sha, locators, policy));
       return document ? { document } : null;
-    });
+    }, minSchema);
     if (stored) {
       const { document, policy: served } = stored;
       const body = v1BudgetedBody(document, budget, locator, true);
@@ -1804,10 +1808,13 @@ function followCandidates(policy) {
  * @returns {Promise<(T & {policy: string})|null>} whatever `load` returned,
  *   untouched, beside the policy that answered
  */
-async function fullestAnswer(asked, candidates, load) {
+async function fullestAnswer(asked, candidates, load, minSchema = 1) {
   if (!candidates.length) return null;
 
-  const found = await Promise.all(candidates.map((policy) => load(policy)));
+  // An answer in a shape older than the caller reads is not one: the walk goes
+  // on to KV and then a worker, whose answer replaces it.
+  const found = (await Promise.all(candidates.map((policy) => load(policy))))
+    .map((hit) => (hit && schemaOf(hit.document) >= minSchema ? hit : null));
   let best = null;
   let newest = null;
   for (const [index, hit] of found.entries()) {
@@ -1824,6 +1831,33 @@ async function fullestAnswer(asked, candidates, load) {
 
   const mine = found[candidates.indexOf(asked)];
   return mine ? { ...mine, policy: asked } : null;
+}
+
+// The shape a cached decision was written in: scan's `schema`, which rises
+// only by adding, so a later one answers every caller an earlier one could.
+// A decision that names none is 1. A full result is not a decision and has
+// no schema to fall short of.
+/**
+ * @param {string|null|undefined} document - a cached decision, or a list of them
+ * @returns {number} the lowest schema among its rows
+ */
+function schemaOf(document) {
+  const parsed = parseJson(document);
+  if (!parsed || typeof parsed !== "object") return Infinity;
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  return Math.min(...rows.map((row) => (Number.isInteger(row?.schema) ? row.schema : 1)));
+}
+
+// `min_schema`: the oldest decision shape the caller reads. Absent asks for
+// none in particular, which every answer meets.
+/**
+ * @param {string|null} raw
+ * @returns {number|null} null when it is not a whole number
+ */
+function parseMinSchema(raw) {
+  if (raw === null) return 1;
+  const value = String(raw).trim();
+  return /^\d{1,3}$/.test(value) ? Number(value) : null;
 }
 
 // Is `a` a newer engine than `b`?
@@ -1927,7 +1961,7 @@ function normalizeV1Row(row, budget = null) {
   }
   // A review that ruled the artifact dual-use is its severity at every
   // budget: no level says so, a person did, and the label says it here.
-  if (normalized.status === "analyzed" && normalized.reviewed?.label === "dual-use") normalized.severity = "dual-use";
+  if (normalized.status === "analyzed" && normalized.label === "dual-use") normalized.severity = "dual-use";
   return normalized;
 }
 
@@ -2555,6 +2589,7 @@ function locatorsIn(body) {
 async function handleV1Analyze(request, env, ctx, url) {
   const budgetRaw = url.searchParams.get("false_positive_budget");
   const budget = parseFalsePositiveBudget(budgetRaw);
+  const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const full = url.searchParams.get("full") === "1";
   const named = oneLocator(url);
   if (named.error) return named.error;
@@ -2599,6 +2634,9 @@ async function handleV1Analyze(request, env, ctx, url) {
       "invalid_false_positive_budget",
       `false_positive_budget must be a whole number from 0 to 3000, not ${JSON.stringify(budgetRaw)}.`,
     );
+  }
+  if (minSchema === null) {
+    return v1Error(400, "invalid_min_schema", "min_schema must be a whole number.");
   }
   // Resolved after the body, because how the artifact was named decides the
   // default and an upload is only known to be one once bytes have arrived.
@@ -2658,12 +2696,12 @@ async function handleV1Analyze(request, env, ctx, url) {
     let hit = await fullestAnswer(follow.value, candidates, async (policy) => {
       const text = await cachedText(cache, new Request(`${url.origin}${v1CachePath(null, [locator], policy, full)}`));
       return text ? { document: text, fromCache: true } : null;
-    });
+    }, minSchema);
     if (!hit) {
       hit = await fullestAnswer(follow.value, candidates, async (policy) => {
         const text = await kvGet(env, v1CachePath(null, [locator], policy, full));
         return text ? { document: text, fromCache: false } : null;
-      });
+      }, minSchema);
     }
     const document = hit ? hit.document : null;
     const served = hit ? hit.policy : follow.value;

@@ -391,7 +391,7 @@ must therefore be read by presence, not by expecting a `null` placeholder.
 | `fires_at` | int | Tightest budget at which this grades hostile; omitted when no level applies. |
 | `own_fires_at` | int | The analysis's own level, before threat-feed citations or referenced artifacts tightened it into `fires_at`; omitted when nothing analyzed it. |
 | `reason` | string | One sentence from the analysis, when we have one; omitted otherwise. A review does not replace it. |
-| `reviewed` | object | A person's ruling on these exact bytes: `{"label": "good"}` (cleared; `fires_at` is `-1`), `{"label": "bad"}` (confirmed malicious; `fires_at` is `0`), or `{"label": "dual-use"}` (legitimate, but capable of misuse; `fires_at` stays as measured). Omitted when no review settled them. |
+| `label` | string | A person's ruling on these exact bytes: `good` (cleared; `fires_at` is `-1`), `bad` (confirmed malicious; `fires_at` is `0`), or `dual-use` (legitimate, but capable of misuse; `fires_at` stays as measured). Omitted when no review settled them. |
 | `cause` | string | Why we could not answer; present only on `unavailable`. |
 | `findings` | array | At most three, worst first. Empty unless one fired. |
 | `engine_version` | string | Scanner build that produced it; omitted when absent. |
@@ -399,6 +399,7 @@ must therefore be read by presence, not by expecting a `null` placeholder.
 | `traits_at` | string | RFC 3339; when that traits revision was committed. Omitted when not known. |
 | `feed` | string | `oss`, `supporter`, or `zero-day`: the rule feed that revision came from. Omitted when not known. |
 | `analyzed_at` | string | RFC 3339; omitted when absent. |
+| `schema` | int | The version of this shape; see [schema and min_schema](#schema-and-min_schema). |
 
 ### fires_at, false_positive_budget, and severity
 
@@ -424,13 +425,29 @@ and anything looser is `benign`. At the default budget of 25, `suspicious`
 runs through 2500. The
 caller can still use `fires_at` directly for additional policy decisions.
 
-A review outranks the measurement, and arrives as `reviewed.label` rather than
-as a sentence to parse. `good` and `bad` set the level (`-1` and `0`), so the
-severity follows. `dual-use` leaves the level as measured and is its own
+A review outranks the measurement, and arrives as `label` rather than as a
+sentence to parse. `good` and `bad` set the level (`-1` and `0`), so
+the severity follows. `dual-use` leaves the level as measured and is its own
 severity at every budget: the artifact does what it looks like, a person judged
 it legitimate, and whether that is acceptable is your policy to set.
 `own_fires_at`, `reason` and `findings` still say what the analysis found, so
 a ruling that confirms the analysis can be told from one that overturns it.
+
+### schema and min_schema
+
+Every answer names `schema`, the version of its shape: `2` today, and `1` for
+an answer that names none. It rises only by adding a field or a value, so code
+written against an earlier schema still reads a later one.
+
+`min_schema` is the oldest shape you read. Pass it to either route and an
+answer held from before that shape is not served: we ask again, and the newer
+answer replaces the old one for everyone. Without it, whatever is held is
+served. A value that is not a whole number is rejected.
+
+| `schema` | |
+| --- | --- |
+| `1` | The original shape. |
+| `2` | A review is `label`; `reason` is never a review's sentence. |
 
 ### findings
 

@@ -264,7 +264,7 @@ test("v1 check: a hostile assessment must carry a reason", () => {
     "hostile missing reason",
   ]);
   // A review's label is the reason: a person ruled on it.
-  const reviewed = { ...mute, fires_at: 0, reviewed: { label: "bad" } };
+  const reviewed = { ...mute, fires_at: 0, label: "bad" };
   assert.deepEqual(_test.checkV1(200, reviewed, "pkg:npm/evil@1.0.0"), []);
 });
 

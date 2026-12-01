@@ -149,7 +149,8 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
   "fires_at": -1,
   "findings": [],
   "engine_version": "2.8.0",
-  "analyzed_at": "2026-08-23T11:48:00Z"
+  "analyzed_at": "2026-08-23T11:48:00Z",
+  "schema": 2
 }</code></pre>
         <p><code>status</code> describes whether there is an assessment; <code>severity</code> describes that assessment. Fields with no value are omitted.</p>
         <ul class="meanings">
@@ -157,6 +158,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
           <li><code>status: "unanalyzed"</code> means nobody has analyzed the artifact; severity is <code>unknown</code>.</li>
           <li><code>status: "unavailable"</code> means the API could not answer; severity is <code>unknown</code>. <code>cause</code> says which outage it was: <code>saturated</code> and <code>mixed</code> are worth retrying with backoff, <code>unreachable</code> and <code>no_workers</code> are not.</li>
         </ul>
+        <p><code>reason</code> is one sentence from the analysis, when there is one. <code>label</code> is a person's ruling on these exact bytes: <code>good</code>, <code>bad</code>, or <code>dual-use</code>, which is also its <code>severity</code>: legitimate, but capable of misuse, and yours to allow. <code>schema</code> is the version of this shape; it only adds fields, and <code>?min_schema=</code> refuses older stored answers.</p>
         <p>When streaming, the last line carries <code>status</code>; earlier lines report progress. Retry if the stream ends without it.</p>
         <p>A <code>{"state":"resumed"}</code> line means the analysis moved to another worker; keep reading. Phases restart, elapsed time does not.</p>
       </section>

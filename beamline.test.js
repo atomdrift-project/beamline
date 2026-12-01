@@ -562,18 +562,81 @@ test("v1 lookup: an unavailable worker does not end the search", async () => {
 // A dual-use ruling is its own severity, whatever budget the level is read at.
 test("v1 lookup: a review is relayed as its label", async () => {
   const reviewed = await mockBackend({
-    v1: { decision: "allow", purl: "pkg:npm/app@1.0.0", sha256: "a".repeat(64), severity: "dual-use", fires_at: 0, reason: "Proxy with traffic obfuscation", reviewed: { label: "dual-use" }, findings: [], engine_version: "3.0.0", analyzed_at: "2026-11-30T00:00:00Z" },
+    v1: { decision: "allow", purl: "pkg:npm/app@1.0.0", sha256: "a".repeat(64), severity: "dual-use", fires_at: 0, reason: "Proxy with traffic obfuscation", label: "dual-use", findings: [], engine_version: "3.0.0", analyzed_at: "2026-11-30T00:00:00Z" },
   });
   const env = testEnv(DEAD, { SCAN_URL: reviewed.url });
   try {
     const res = await handle(new Request("http://beamline/v1/lookup?purl=pkg%3Anpm%2Fapp%401.0.0"), env, waitCtx().ctx);
     assert.equal(res.status, 200);
     const body = JSON.parse(await res.text());
-    assert.deepEqual(body.reviewed, { label: "dual-use" });
+    assert.equal(body.label, "dual-use");
     assert.equal(body.severity, "dual-use", "not the hostile its level alone would read as");
     assert.equal(body.reason, "Proxy with traffic obfuscation");
   } finally {
     await reviewed.close();
+  }
+});
+
+// A cached answer in a shape older than the caller reads is asked again, from
+// both layers, and the newer answer replaces it. A caller that names no
+// minimum is served whatever is held, older or newer.
+test("v1 lookup: min_schema skips older cached answers; others are served", async () => {
+  const sha = "c".repeat(64);
+  const row = (extra) => ({
+    decision: "block", sha256: sha, severity: "hostile", fires_at: 0, findings: [],
+    engine_version: "3.0.0", analyzed_at: "2026-11-30T00:00:00Z", ...extra,
+  });
+  const old = row({ reason: "Confirmed malicious by review." });
+  const current = row({ reason: "Stealer loader", label: "bad", schema: 2 });
+  let answer = old;
+  const scan = await mockBackend({ v1: () => answer });
+  const stored = new Map();
+  const kv = {
+    async get(key) { return stored.get(key) || null; },
+    async put(key, value) { stored.set(key, value); },
+  };
+  const layers = () => testEnv(DEAD, { SCAN_URL: scan.url, BEAMLINE_KV: kv, cache: _test.memoryCache() });
+  const env = layers();
+  const ask = async (query, at = env) => {
+    const ctx = waitCtx();
+    const res = await handle(new Request(`http://beamline/v1/lookup?sha256=${sha}${query}`), at, ctx.ctx);
+    await ctx.flush();
+    return { status: res.status, source: res.headers.get("x-beamline-source"), body: await res.json() };
+  };
+  try {
+    await ask("");
+    assert.equal(scan.hits.v1, 1);
+    answer = current;
+
+    const anyShape = await ask("");
+    assert.equal(anyShape.source, "cache", "no minimum is served what is held");
+    assert.equal(anyShape.body.reason, "Confirmed malicious by review.");
+
+    const fresh = await ask("&min_schema=2");
+    assert.equal(scan.hits.v1, 2, "a schema 1 answer was served to a schema 2 caller");
+    assert.equal(fresh.body.label, "bad");
+    assert.equal(fresh.body.reason, "Stealer loader");
+    assert.equal(fresh.body.schema, 2);
+
+    const both = await ask("");
+    assert.equal(both.source, "cache", "the newer answer replaced the older one");
+    assert.equal(both.body.label, "bad", "and answers callers that name no minimum");
+    assert.equal(scan.hits.v1, 2);
+
+    // KV outlives the edge by months, so an older answer there is skipped too.
+    stored.clear();
+    answer = old;
+    await ask("", layers());
+    answer = current;
+    const fromKv = await ask("&min_schema=2", layers());
+    assert.equal(scan.hits.v1, 4, "KV's schema 1 answer was served");
+    assert.equal(fromKv.body.label, "bad");
+
+    const refused = await ask("&min_schema=two");
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.error.code, "invalid_min_schema");
+  } finally {
+    await scan.close();
   }
 });
 
