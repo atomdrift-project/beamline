@@ -75,11 +75,11 @@ parameter; scan fetches that URL verbatim and returns the resulting SHA-256.
 The URL, resolved PURL when known, and SHA-256 are cache aliases, so later
 lookups can use whichever spelling they have.
 
-Send both keys when you know both. The digest is asked first, because it names
-exact bytes; the PURL is a second chance, because the corpus can know release
-`1.0` without having seen your particular bytes. If the PURL resolves to a
-different digest than the one you named, that answer is refused rather than
-served — it describes different bytes.
+Name the artifact one way per request: `purl`, `url`, or `sha256`. Each names
+something different — a release, whatever a server sends today, exact bytes —
+and an answer to one is not an answer to another, so a request naming more
+than one kind is refused with `409 multiple_locators`. Holding both a digest
+and a PURL, ask by the digest for those bytes, or by the PURL for the release.
 
 ## GET /v1/lookup
 
@@ -121,10 +121,7 @@ the verdict on specific bytes; an exact-artifact answer does not populate the
 release's PURL cache.
 
 Repeat `sha256` the same way to ask about several exact artifacts — a
-directory of files, say. One digest pairs with a `purl` naming the same bytes;
-several digests are several artifacts, so they cannot be combined with `purl`
-or `url` (`400 multiple_locators`), and they answer with a list in the order
-asked.
+directory of files, say. They answer with a list in the order asked.
 
 A batch that misses the cache is split across the workers and asked in
 parallel, so the list may be assembled from several of them. A share no worker
@@ -390,10 +387,11 @@ must therefore be read by presence, not by expecting a `null` placeholder.
 | `purl` | string | The package, spelled as you asked; omitted when absent. |
 | `url` | string | The exact URL, spelled as you asked; omitted when absent. |
 | `sha256` | string | The exact bytes analyzed; omitted when absent. |
-| `severity` | string | `benign`, `suspicious`, `hostile`, or `unknown`; computed from `fires_at` and the requested budget. |
+| `severity` | string | `benign`, `suspicious`, `hostile`, `dual-use`, or `unknown`; computed from `fires_at` and the requested budget, except `dual-use`, which a review sets. |
 | `fires_at` | int | Tightest budget at which this grades hostile; omitted when no level applies. |
 | `own_fires_at` | int | The analysis's own level, before threat-feed citations or referenced artifacts tightened it into `fires_at`; omitted when nothing analyzed it. |
-| `reason` | string | One sentence, when we have one; omitted otherwise. |
+| `reason` | string | One sentence from the analysis, when we have one; omitted otherwise. A review does not replace it. |
+| `reviewed` | object | A person's ruling on these exact bytes: `{"label": "good"}` (cleared; `fires_at` is `-1`), `{"label": "bad"}` (confirmed malicious; `fires_at` is `0`), or `{"label": "dual-use"}` (legitimate, but capable of misuse; `fires_at` stays as measured). Omitted when no review settled them. |
 | `cause` | string | Why we could not answer; present only on `unavailable`. |
 | `findings` | array | At most three, worst first. Empty unless one fired. |
 | `engine_version` | string | Scanner build that produced it; omitted when absent. |
@@ -411,8 +409,8 @@ An omitted `fires_at` means no level applies to the record.
 
 `false_positive_budget` is **chosen**: how many false positives per 100 million
 you will tolerate. Pass it to either route; the default is 25. We recommend
-choosing a value from 1 to 250. Values through 3000 are accepted because 3000
-is the suspicious ceiling; larger values are rejected.
+choosing a value from 1 to 250. Values through 3000 are accepted; larger values
+are rejected.
 
 ```
 ?false_positive_budget=25     strict policy
@@ -421,8 +419,18 @@ is the suspicious ceiling; larger values are rejected.
 
 Beamline derives `severity` from the measured level: `-1` is `benign`; a level
 at or below the requested budget is `hostile`; a level above the budget but no
-higher than 3000 is `suspicious`; and a level above 3000 is `benign`. The
+higher than 100 times it (never below 500, never above 25000) is `suspicious`;
+and anything looser is `benign`. At the default budget of 25, `suspicious`
+runs through 2500. The
 caller can still use `fires_at` directly for additional policy decisions.
+
+A review outranks the measurement, and arrives as `reviewed.label` rather than
+as a sentence to parse. `good` and `bad` set the level (`-1` and `0`), so the
+severity follows. `dual-use` leaves the level as measured and is its own
+severity at every budget: the artifact does what it looks like, a person judged
+it legitimate, and whether that is acceptable is your policy to set.
+`own_fires_at`, `reason` and `findings` still say what the analysis found, so
+a ruling that confirms the analysis can be told from one that overturns it.
 
 ### findings
 
@@ -506,7 +514,7 @@ reworded.
 | code | status | |
 | --- | --- | --- |
 | `missing_package` | 400 | Neither `purl`, `url`, nor `sha256`. |
-| `multiple_locators` | 400 | More than one of `purl`, `url`, and `sha256` was supplied. |
+| `multiple_locators` | 409 | More than one kind of `purl`, `url`, and `sha256` was supplied. |
 | `invalid_url` | 400 | Not an absolute `http` or `https` URL, or one carrying credentials. |
 | `url_with_body` | 400 | An exact URL cannot be combined with uploaded bytes. |
 | `invalid_follow_policy` | 400 | Unknown, empty, or contradictory `follow` selection. |
@@ -580,7 +588,10 @@ is unreachable.
 ## Caching
 
 A verdict is immutable for the engine that produced it and is cached for
-three days (`VERDICT_MAX_AGE`). Not knowing is cached for a minute — it stops being true the moment
+three days (`VERDICT_MAX_AGE`) — except under a `url`, where it is cached for
+thirty minutes. A URL names whatever its server sends today, so its answer is
+only as good as the bytes it last served. Bind your decision to the bytes you
+deliver: compare the response's `sha256` with their digest. Not knowing is cached for a minute — it stops being true the moment
 anything analyzes the artifact. `unavailable` is never cached; it describes this
 moment's reachability.
 
@@ -591,8 +602,8 @@ action policy.
 
 The Cache API is L0. When configured, Workers KV is L1: it stores the same small
 document behind a hashed key and repopulates L0 on a hit. Every KV write carries
-an expiry — 90 days for a verdict, a minute for `unanalyzed` — measured from the
-write, and a read does not refresh it. A verdict is therefore at most 90 days
+an expiry — 90 days for a verdict, thirty minutes under a `url`, a minute for
+`unanalyzed` — measured from the write, and a read does not refresh it. A verdict is therefore at most 90 days
 old before the next caller pays for a fresh one; `KV_MAX_AGE` moves that
 horizon.
 

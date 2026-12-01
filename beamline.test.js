@@ -558,6 +558,25 @@ test("v1 lookup: an unavailable worker does not end the search", async () => {
   }
 });
 
+// A review reaches the caller as its label, beside the analysis's own reason.
+// A dual-use ruling is its own severity, whatever budget the level is read at.
+test("v1 lookup: a review is relayed as its label", async () => {
+  const reviewed = await mockBackend({
+    v1: { decision: "allow", purl: "pkg:npm/app@1.0.0", sha256: "a".repeat(64), severity: "dual-use", fires_at: 0, reason: "Proxy with traffic obfuscation", reviewed: { label: "dual-use" }, findings: [], engine_version: "3.0.0", analyzed_at: "2026-11-30T00:00:00Z" },
+  });
+  const env = testEnv(DEAD, { SCAN_URL: reviewed.url });
+  try {
+    const res = await handle(new Request("http://beamline/v1/lookup?purl=pkg%3Anpm%2Fapp%401.0.0"), env, waitCtx().ctx);
+    assert.equal(res.status, 200);
+    const body = JSON.parse(await res.text());
+    assert.deepEqual(body.reviewed, { label: "dual-use" });
+    assert.equal(body.severity, "dual-use", "not the hostile its level alone would read as");
+    assert.equal(body.reason, "Proxy with traffic obfuscation");
+  } finally {
+    await reviewed.close();
+  }
+});
+
 // When nobody can find out, scan's own account of the outage is better than
 // one invented here: it names the address that failed.
 test("v1 lookup: an outage is relayed once the fleet is exhausted", async () => {
@@ -2705,6 +2724,45 @@ test("v1: a verdict caches for longer than an absence", async () => {
   }
 });
 
+// Severity follows scan's suspicious band, a hundred times the budget, so the
+// edge and the worker grade one row alike.
+test("v1: the suspicious band scales with the budget", async () => {
+  let level = 0;
+  const scan = await mockBackend({
+    v1: () => ({
+      decision: "allow",
+      purl: "pkg:npm/band@1.0.0",
+      sha256: null,
+      severity: null,
+      fires_at: level,
+      reason: null,
+      findings: [],
+      engine_version: "2.8.0",
+      analyzed_at: "2026-08-01T00:00:00Z",
+    }),
+  });
+  const ask = async (fires, budget) => {
+    level = fires;
+    // A fresh environment per row, so no cache answers for the last one.
+    const ctx = waitCtx();
+    const res = await handle(
+      new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Fband%401.0.0&false_positive_budget=${budget}`),
+      testEnv(DEAD, { SCAN_URL: scan.url }),
+      ctx.ctx,
+    );
+    await ctx.flush();
+    return (await res.json()).severity;
+  };
+  try {
+    assert.equal(await ask(2500, 25), "suspicious");
+    assert.equal(await ask(2501, 25), "benign", "the old flat L3000 ceiling");
+    assert.equal(await ask(400, 1), "suspicious", "the band never narrows below L500");
+    assert.equal(await ask(2501, 30), "suspicious");
+  } finally {
+    await scan.close();
+  }
+});
+
 // The document is stored once. Beamline applies each caller's budget to its
 // measured fires_at value, and scan never has to produce budget-shaped copies.
 test("v1: beamline applies the budget and stores one document", async () => {
@@ -2848,6 +2906,86 @@ test("v1: KV writes expire, a verdict on the long clock and an unanalyzed row on
     } finally {
       await scan.close();
     }
+  }
+});
+
+// A lookup names its artifact one way. Each pairing used to be answered by one
+// key and labelled with the other: a benign digest under a hostile package's
+// name (pentest F-1), a digest's verdict filed under a URL nobody fetched it
+// from (F-2), and, once a batch was split across workers with the digest
+// riding in every chunk, one digest's verdict for every package (F-3).
+test("v1: a lookup naming two kinds of locator conflicts before any worker is asked", async () => {
+  const a = await mockBackend({ v1: allowRows });
+  const b = await mockBackend({ v1: allowRows });
+  const env = testEnv(DEAD, { SCAN_URL: `${a.url},${b.url}` });
+  const sha = "a".repeat(64);
+  const purl = (name) => `purl=${encodeURIComponent(`pkg:npm/${name}@1.0.0`)}`;
+  const url = `url=${encodeURIComponent("https://x.test/x.tgz")}`;
+  try {
+    for (const query of [
+      `sha256=${sha}&${purl("hostile")}`,
+      `sha256=${sha}&${url}`,
+      `sha256=${sha}&${purl("a")}&${purl("b")}`,
+      `${purl("a")}&${url}`,
+    ]) {
+      const res = await handle(new Request(`http://beamline/v1/lookup?${query}`), env, noopCtx());
+      assert.equal(res.status, 409, query);
+      assert.equal((await res.json()).error.code, "multiple_locators", query);
+    }
+    assert.equal(a.hits.v1 + b.hits.v1, 0, "a conflicting lookup reached a worker");
+  } finally {
+    await a.close();
+    await b.close();
+  }
+});
+
+// A URL names whatever its server sends today. Scan answers one by the bytes it
+// last served for thirty minutes, and nothing here holds the answer longer: not
+// the edge, not KV, not the caller. The digest it resolved to keeps the long
+// clock (pentest F-9).
+test("v1: an answer filed under a URL expires with the bytes it described", async () => {
+  const artifactUrl = "https://cdn.example.test/mutable.tgz";
+  const ttls = [];
+  const kv = {
+    async get() { return null; },
+    async put(_key, _body, options) { ttls.push(options && options.expirationTtl); },
+  };
+  const scan = await mockBackend({
+    v1: () => ({
+      decision: "allow",
+      severity: "benign",
+      fires_at: -1,
+      engine_version: "2.8.0",
+      traits_version: "d16ff354d6f1b0e4c5a2f8e7d9c3b1a0f6e5d4c3",
+      url: artifactUrl,
+      purl: null,
+      sha256: HELLO_SHA,
+      reason: null,
+      findings: [],
+      analyzed_at: "2026-08-01T00:00:00Z",
+    }),
+  });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url, BEAMLINE_KV: kv });
+  const ctx = waitCtx();
+  try {
+    const first = await handle(new Request(`http://beamline/v1/lookup?url=${encodeURIComponent(artifactUrl)}`), env, ctx.ctx);
+    assert.equal(first.status, 200);
+    assert.match(first.headers.get("cache-control"), /max-age=1800\b/, "the caller may hold a URL's answer too long");
+    await first.json();
+    await ctx.flush();
+    assert.deepEqual([...new Set(ttls)].sort((x, y) => x - y), [1800, 90 * 24 * 60 * 60], "KV expiries by key kind");
+
+    for (const [query, maxAge] of [
+      [`url=${encodeURIComponent(artifactUrl)}&follow=none`, 1800],
+      [`sha256=${HELLO_SHA}&follow=none`, 259200],
+    ]) {
+      const res = await handle(new Request(`http://beamline/v1/lookup?${query}`), env, noopCtx());
+      assert.equal(res.headers.get("x-beamline-source"), "cache", query);
+      assert.match(res.headers.get("cache-control"), new RegExp(`max-age=${maxAge}\\b`), query);
+      await res.text();
+    }
+  } finally {
+    await scan.close();
   }
 });
 
@@ -3035,7 +3173,7 @@ test("v1: a sha256 batch is validated as a whole", async () => {
     return { status: res.status, code: (await res.json()).error?.code };
   };
   const two = `sha256=${"a".repeat(64)}&sha256=${"b".repeat(64)}`;
-  assert.deepEqual(await ask(`${two}&purl=pkg%3Anpm%2Fx%401.0.0`), { status: 400, code: "multiple_locators" });
+  assert.deepEqual(await ask(`${two}&purl=pkg%3Anpm%2Fx%401.0.0`), { status: 409, code: "multiple_locators" });
   assert.deepEqual(await ask(`sha256=${"a".repeat(64)}&sha256=nothex`), { status: 400, code: "invalid_sha256" });
   const many = Array.from({ length: 51 }, (_, i) => `sha256=${i.toString(16).padStart(64, "0")}`).join("&");
   assert.deepEqual(await ask(many), { status: 413, code: "too_many_packages" });
@@ -3048,7 +3186,7 @@ test("v1: URL and PURL cannot be combined, and URLs are validated", async () => 
     env,
     noopCtx(),
   );
-  assert.equal(mixed.status, 400);
+  assert.equal(mixed.status, 409);
   assert.equal((await mixed.json()).error.code, "multiple_locators");
 
   const invalid = await handle(

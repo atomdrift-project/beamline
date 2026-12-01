@@ -917,6 +917,12 @@ const CF_PURGE_RETRY_MAX_MS = 2_000;
 // them and the entry had long expired by then. See VERDICT_MAX_AGE, which
 // overrides this without a deploy of the code.
 const V1_VERDICT_MAX_AGE = 259200;
+// Except under a URL. A URL names whatever its server sends today, so scan
+// answers one by the bytes it last served for only thirty minutes after that
+// fetch (MUTABLE_ALIAS_TTL), and an answer filed under a URL is held no longer
+// here, at the edge, in KV or by the caller. Past that, a verdict about
+// yesterday's bytes would stand for today's (pentest F-9).
+const V1_URL_MAX_AGE = 1800;
 // The largest artifact a caller may hand us directly. A Worker holds an upload
 // in memory to be able to offer it to a second worker when the first refuses,
 // so this is a memory bound as much as a policy one. Anything bigger belongs in
@@ -940,7 +946,16 @@ const V1_KV_MAX_AGE = 90 * 24 * 60 * 60;
 // write into a throw.
 const KV_MIN_TTL = 60;
 const DEFAULT_FALSE_POSITIVE_BUDGET = 25;
-const SUSPICIOUS_LEVEL_CEILING = 3000;
+// The loosest budget a caller may name. Past it nothing a caller would block
+// on is left, so a larger value is a typo, not a policy.
+const MAX_FALSE_POSITIVE_BUDGET = 3000;
+// Scan's suspicious band: a level above the budget but within a hundred times
+// it, never below L500 nor past the grid's L25000. The default budget of 25
+// reviews through L2500. Mirrors scan's `model::suspicious_ceiling`, which
+// postdoc applies to the same rows.
+const SUSPICIOUS_CEILING_FLOOR = 500;
+const SUSPICIOUS_CEILING_MULTIPLE = 100;
+const GRID_MAX_LEVEL = 25000;
 
 // GET /v1/lookup — what we know, at the caller's budget. Never analyzes.
 //
@@ -961,22 +976,22 @@ async function handleV1Lookup(env, ctx, url) {
   const purls = url.searchParams.getAll("purl").map((value) => normalizePurl(value)).filter(Boolean);
   const urls = url.searchParams.getAll("url").map((value) => value.trim()).filter(Boolean);
   const shas = url.searchParams.getAll("sha256").map((value) => value.trim().toLowerCase()).filter(Boolean);
-  // One digest is the artifact's identity and pairs with a PURL naming the same
-  // bytes. Several digests are several artifacts, listed the way several PURLs
-  // are, so they travel as locators and answer with a list.
+  // One kind of locator per request. A digest names bytes, a PURL a release, a
+  // URL whatever its server sends today; answering a pair by one of them
+  // labelled the answer with the other, which nothing had checked. Refused
+  // here, before a batch is split across workers: each chunk carried the
+  // digest beside one PURL, which every worker accepted on its own.
+  if ([shas, purls, urls].filter((values) => values.length).length > 1) {
+    return v1Error(409, "multiple_locators", "Name the artifact one way: ?purl=, ?url=, or ?sha256=.");
+  }
+  // One digest is answered alone. Several are several artifacts, listed the way
+  // several PURLs are, so they travel as locators and answer with a list.
   const sha = shas.length === 1 ? shas[0] : "";
   const locators = urls.length
     ? urls.map((value) => ({ type: "url", value }))
     : shas.length > 1
       ? shas.map((value) => ({ type: "sha256", value }))
       : purls.map((value) => ({ type: "purl", value }));
-
-  if (purls.length && urls.length) {
-    return v1Error(400, "multiple_locators", "Use ?purl= or ?url=, not both.");
-  }
-  if (shas.length > 1 && (purls.length || urls.length)) {
-    return v1Error(400, "multiple_locators", "Several sha256 values name several artifacts; send them without ?purl= or ?url=.");
-  }
   // Checked here as /v1/analyze and /v1/flush check it. Anything else would be
   // a cache key and a worker request spent on a name no artifact can have.
   if (shas.some((value) => !SHA_RE.test(value))) {
@@ -1044,7 +1059,7 @@ async function handleV1Lookup(env, ctx, url) {
     // an `unanalyzed` really is gone a minute later — but the caller was being
     // told to hold it for four hours, which is exactly the staleness the short
     // TTL exists to prevent.
-    res.headers.set("cache-control", clientScope(env, v1MaxAge(env, document)));
+    res.headers.set("cache-control", clientScope(env, v1MaxAge(env, document, path)));
     res.headers.delete("X-Beamline-Worker");
     if (served !== follow.value) res.headers.set("X-Beamline-Follow", served);
     return res;
@@ -1059,7 +1074,7 @@ async function handleV1Lookup(env, ctx, url) {
       const { document, policy: served } = stored;
       const body = v1BudgetedBody(document, budget, locator, true);
       if (body) {
-        const res = v1Body(env, body, 200, null, v1MaxAge(env, document));
+        const res = v1Body(env, body, 200, null, v1MaxAge(env, document, path));
         setSource(res.headers, "kv");
         if (served !== follow.value) res.headers.set("X-Beamline-Follow", served);
         // Warmed under the policy that produced it, never under the one that
@@ -1067,13 +1082,8 @@ async function handleV1Lookup(env, ctx, url) {
         // document at a narrow key would leave the narrow question permanently
         // answered by evidence it never requested, and no later analysis could
         // tell the difference.
-        waitUntil(
-          ctx,
-          cache.put(
-            new Request(`${url.origin}${v1CachePath(sha, locators, served)}`),
-            storedDocument(env, document),
-          ),
-        );
+        const warmed = v1CachePath(sha, locators, served);
+        waitUntil(ctx, cache.put(new Request(`${url.origin}${warmed}`), storedDocument(env, document, warmed)));
         return res;
       }
     }
@@ -1148,7 +1158,7 @@ async function v1Ask(env, ctx, cache, cacheKey, path, sha, locators, budget, fol
   const document = v1DocumentBody(answered);
   const stored = document || answered;
   const body = document ? v1BudgetedBody(document, budget, locator) : (v1BudgetedBody(answered, budget, locator) || answered);
-  const maxAge = v1MaxAge(env, stored);
+  const maxAge = v1MaxAge(env, stored, path);
   const res = v1Body(env, body, 200, worker, maxAge, source);
   if (!maxAge) return res;
   // The asked-for key and every resolved alias are stored together; the
@@ -1444,7 +1454,7 @@ function v1CacheAliasPaths(origin, requestedPath, locator, body, follow, canonic
   const paths = new Set([requestedPath]);
   // An exact-artifact answer covers one payload. A PURL-only answer covers
   // the release's most critical payload, so only that question may warm a
-  // PURL key. A digest paired with a PURL still asks about exact bytes.
+  // PURL key. A lookup refuses a digest beside a PURL; this holds anyway.
   const releaseLookup = locator?.type === "purl" && !new URL(requestedPath, origin).searchParams.has("sha256");
   if (locator && (locator.type !== "purl" || releaseLookup)) paths.add(v1CachePath(null, [locator], follow, full));
   // The normalized spelling of the coordinate that was asked, as scan
@@ -1514,7 +1524,7 @@ async function cacheV1Aliases(env, cache, origin, requestedPath, locator, body, 
  * @returns {Promise<void>} never rejects
  */
 async function fileDocument(env, cache, key, path, body) {
-  const [edge, kv] = await Promise.allSettled([cache.put(key, storedDocument(env, body)), kvPut(env, path, body)]);
+  const [edge, kv] = await Promise.allSettled([cache.put(key, storedDocument(env, body, path)), kvPut(env, path, body)]);
   if (edge.status === "rejected") logLine("v1_cache_write", { stored: false, layer: "cache", key: path, err: errText(edge.reason) });
   if (kv.status === "rejected") logLine("v1_cache_write", { stored: false, layer: "kv", key: path, err: errText(kv.reason) });
 }
@@ -1568,7 +1578,7 @@ function parseFalsePositiveBudget(raw) {
   const value = String(raw).trim();
   if (!/^\d{1,4}$/.test(value)) return null;
   const budget = Number(value);
-  return budget >= 0 && budget <= SUSPICIOUS_LEVEL_CEILING ? budget : null;
+  return budget >= 0 && budget <= MAX_FALSE_POSITIVE_BUDGET ? budget : null;
 }
 
 // An absolute http(s) URL carrying no credentials. A URL is logged, sent to a
@@ -1907,13 +1917,17 @@ function normalizeV1Row(row, budget = null) {
     normalized.severity = "unknown";
   } else if (Number.isInteger(normalized.fires_at) && budget !== null) {
     const level = normalized.fires_at;
+    const ceiling = Math.min(GRID_MAX_LEVEL, Math.max(SUSPICIOUS_CEILING_FLOOR, SUSPICIOUS_CEILING_MULTIPLE * budget));
     if (level < 0) normalized.severity = "benign";
     else if (level <= budget) normalized.severity = "hostile";
-    else if (level <= SUSPICIOUS_LEVEL_CEILING) normalized.severity = "suspicious";
+    else if (level <= ceiling) normalized.severity = "suspicious";
     else normalized.severity = "benign";
   } else if (normalized.severity == null) {
     normalized.severity = "unknown";
   }
+  // A review that ruled the artifact dual-use is its severity at every
+  // budget: no level says so, a person did, and the label says it here.
+  if (normalized.status === "analyzed" && normalized.reviewed?.label === "dual-use") normalized.severity = "dual-use";
   return normalized;
 }
 
@@ -2002,12 +2016,13 @@ async function kvDelete(env, path) {
 async function kvPut(env, path, body) {
   const kv = env && env.BEAMLINE_KV;
   if (!kv || typeof kv.put !== "function") return;
-  const maxAge = v1MaxAge(env, body);
+  const maxAge = v1MaxAge(env, body, path);
   // A verdict that names no traits revision is kept no longer than the edge
   // keeps it: a client takes it for rules it cannot identify, so a worker's
-  // answer that names them should replace it in days, not months.
+  // answer that names them should replace it in days, not months. Nor is a
+  // URL's, which is only as good as the bytes it last served.
   const unnamed = rowsIn(body).some((row) => row?.engine_version && !row?.traits_version);
-  const ttl = maxAge === V1_NO_ENGINE_MAX_AGE || unnamed ? maxAge : numEnv(env, "KV_MAX_AGE", V1_KV_MAX_AGE);
+  const ttl = maxAge === V1_NO_ENGINE_MAX_AGE || unnamed || urlKey(path) ? maxAge : numEnv(env, "KV_MAX_AGE", V1_KV_MAX_AGE);
   await kv.put(await kvKey(path), body, { expirationTtl: Math.max(KV_MIN_TTL, Math.round(ttl)) });
 }
 
@@ -2107,18 +2122,32 @@ function isOutage(row) {
 // the document *is* — an absence goes stale the moment anything analyzes the
 // artifact, an outage describes only this moment — and neither is a deployment
 // choice. How long a settled verdict is worth keeping is.
+//
+// The key matters as well as the answer: the same verdict filed under a digest
+// is good for days, and under a URL only for V1_URL_MAX_AGE.
 /**
  * @param {Record<string, unknown>} env
  * @param {string} body
+ * @param {string} [path] - the cache key it is filed under or read from
  * @returns {number} seconds; 0 means do not cache
  */
-function v1MaxAge(env, body) {
+function v1MaxAge(env, body, path = "") {
   // A full result is only ever an analysis's: a verdict, kept as one.
-  if (fullResult(body)) return numEnv(env, "VERDICT_MAX_AGE", V1_VERDICT_MAX_AGE);
-  const rows = rowsIn(body);
+  const rows = fullResult(body) ? [] : rowsIn(body);
   if (rows.some(isOutage)) return 0;
-  if (rows.some((item) => item?.status !== "analyzed" || !item?.engine_version)) return V1_NO_ENGINE_MAX_AGE;
-  return numEnv(env, "VERDICT_MAX_AGE", V1_VERDICT_MAX_AGE);
+  const settled = rows.every((item) => item?.status === "analyzed" && item?.engine_version);
+  const maxAge = settled ? numEnv(env, "VERDICT_MAX_AGE", V1_VERDICT_MAX_AGE) : V1_NO_ENGINE_MAX_AGE;
+  return urlKey(path) ? Math.min(maxAge, V1_URL_MAX_AGE) : maxAge;
+}
+
+// Whether a cache key names a URL. Every key is a v1CachePath, so its query
+// says which locator it holds.
+/**
+ * @param {string} path
+ * @returns {boolean}
+ */
+function urlKey(path) {
+  return /[?&]url=/.test(path);
 }
 
 /**
@@ -2324,7 +2353,7 @@ function oneLocator(url) {
   const artifactUrl = (url.searchParams.get("url") || "").trim();
   const sha256 = (url.searchParams.get("sha256") || "").trim().toLowerCase();
   if (Number(Boolean(purl)) + Number(Boolean(artifactUrl)) + Number(Boolean(sha256)) > 1) {
-    return { error: v1Error(400, "multiple_locators", "Use ?purl=, ?url=, or ?sha256=, not more than one.") };
+    return { error: v1Error(409, "multiple_locators", "Use ?purl=, ?url=, or ?sha256=, not more than one.") };
   }
   if (sha256 && !SHA_RE.test(sha256)) {
     return { error: v1Error(400, "invalid_sha256", "sha256 must be 64 hexadecimal characters.") };
@@ -2657,13 +2686,8 @@ async function handleV1Analyze(request, env, ctx, url) {
       // It was warmed only by accident, when a lookup for the same package
       // happened to come past.
       if (!hit.fromCache) {
-        waitUntil(
-          ctx,
-          cache.put(
-            new Request(`${url.origin}${v1CachePath(null, [locator], served, full)}`),
-            storedDocument(env, document),
-          ),
-        );
+        const warmed = v1CachePath(null, [locator], served, full);
+        waitUntil(ctx, cache.put(new Request(`${url.origin}${warmed}`), storedDocument(env, document, warmed)));
       }
       // Filed at the digest under the policy that produced it, not the one that
       // asked, for the reason the lookup warms its own key that way.
@@ -3125,13 +3149,13 @@ async function cacheV1Decision(env, ctx, origin, locator, decided, follow, canon
     logLine("v1_cache_write", { stored: false, reason: "invalid_decision", ...ids });
     return;
   }
-  const maxAge = v1MaxAge(env, document);
+  const requestedPath = v1CachePath(null, locator ? [locator] : [], follow, full);
+  const maxAge = v1MaxAge(env, document, requestedPath);
   if (!maxAge) {
     logLine("v1_cache_write", { stored: false, reason: "uncacheable", ...ids });
     return;
   }
   const cache = await getCache(env);
-  const requestedPath = v1CachePath(null, locator ? [locator] : [], follow, full);
   const keys = await cacheV1Aliases(env, cache, origin, requestedPath, locator, document, follow, canonicalPurl, full);
   logLine("v1_cache_write", { stored: true, follow, full: full || undefined, max_age: maxAge, keys, ...ids });
 }
@@ -5259,9 +5283,10 @@ function cacheId(req) {
 /**
  * @param {Record<string, unknown>} env
  * @param {string} body
+ * @param {string} path - the cache key it is filed under
  * @returns {Response}
  */
-function storedDocument(env, body) {
+function storedDocument(env, body, path) {
   // Full envelopes are already canonical scan output. Running one through the
   // compact decision normalizer would add `status` and `severity`, changing
   // the payload between a fresh response and a cache hit.
@@ -5270,7 +5295,7 @@ function storedDocument(env, body) {
     status: 200,
     headers: {
       "content-type": "application/json",
-      "cache-control": `public, max-age=${v1MaxAge(env, canonical)}`,
+      "cache-control": `public, max-age=${v1MaxAge(env, canonical, path)}`,
     },
   });
 }

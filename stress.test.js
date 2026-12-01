@@ -263,6 +263,9 @@ test("v1 check: a hostile assessment must carry a reason", () => {
   assert.deepEqual(_test.checkV1(200, mute, "pkg:npm/evil@1.0.0"), [
     "hostile missing reason",
   ]);
+  // A review's label is the reason: a person ruled on it.
+  const reviewed = { ...mute, fires_at: 0, reviewed: { label: "bad" } };
+  assert.deepEqual(_test.checkV1(200, reviewed, "pkg:npm/evil@1.0.0"), []);
 });
 
 test("v1 check: an answer about a different package is a defect", () => {

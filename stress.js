@@ -537,12 +537,12 @@ async function gunzip(u8) {
 // Every key a v1 decision carries, and every key it may carry — the contract is
 // that the shape never moves, so a field appearing or vanishing is a defect
 // rather than a variation.
-const V1_FIELDS = new Set(["status", "purl", "url", "sha256", "severity", "fires_at", "reason", "findings", "engine_version", "analyzed_at", "cause"]);
+const V1_FIELDS = new Set(["status", "purl", "url", "sha256", "severity", "fires_at", "reason", "reviewed", "findings", "engine_version", "analyzed_at", "cause"]);
 const V1_STATUSES = new Set(["analyzed", "unanalyzed", "unavailable"]);
 // Why we could not answer. An outage that does not say is one a caller cannot
 // write a retry policy against.
 const V1_CAUSES = new Set(["saturated", "mixed", "unreachable", "no_workers"]);
-const V1_SEVERITIES = new Set(["benign", "suspicious", "hostile", "unknown"]);
+const V1_SEVERITIES = new Set(["benign", "suspicious", "hostile", "dual-use", "unknown"]);
 
 // A v1 assessment, checked as a client would have to read it.
 //
@@ -576,8 +576,9 @@ function checkV1(status, body, askedPurl) {
       issues.push(`unavailable cause ${JSON.stringify(body.cause)}`);
     }
   // Clean results commonly omit a null reason; a severity that asks a caller
-  // to act must explain why it crossed that threshold.
-  } else if (["suspicious", "hostile"].includes(body.severity)
+  // to act must explain why it crossed that threshold. A review's label is
+  // that explanation: a person ruled on it.
+  } else if (["suspicious", "hostile"].includes(body.severity) && !body.reviewed
       && (typeof body.reason !== "string" || !body.reason.trim())) {
     issues.push(`${body.severity} missing reason`);
   }
