@@ -40,15 +40,19 @@ test("a worker with no request history for a size is ranked on its idle work", (
 });
 test("a decision is filed under scan's canonical spelling as well as the caller's", () => {
   const body = JSON.stringify({ purl: "pkg:golang/github.com/gofrs/uuid@v4.4.0+incompatible", sha256: "a".repeat(64), status: "analyzed", severity: "benign", fires_at: -1 });
-  const locator = { type: "purl", value: "pkg:golang/github.com/gofrs/uuid@v4.4.0+incompatible" };
-  const requested = _test.v1CacheAliasPaths("https://b.example", "/v1/lookup?purl=x", locator, body, "all");
-  const canonical = _test.v1CacheAliasPaths("https://b.example", "/v1/lookup?purl=x", locator, body, "all", "pkg:golang/github.com/gofrs/uuid@v4.4.0%2Bincompatible");
   const urls = (keys) => keys.map((k) => k.url);
-  // The two spellings are one artifact. Without the canonical key the second
-  // spelling to arrive buys an analysis the first already paid for.
-  const added = urls(canonical).filter((u) => !urls(requested).includes(u));
+  const purlKeys = (keys) => urls(keys).filter((u) => new URL(u).searchParams.has("purl"));
+  // Scan's spelling and the stored row's agree with the normalizer: one key.
+  const locator = { type: "purl", value: _test.normalizePurl("pkg:golang/github.com/gofrs/uuid@v4.4.0+incompatible") };
+  const requested = _test.v1CachePath(null, [locator], "all");
+  const same = _test.v1CacheAliasPaths("https://b.example", requested, locator, body, "all", "pkg:golang/github.com/gofrs/uuid@v4.4.0%2Bincompatible");
+  assert.equal(purlKeys(same).length, 1);
+  assert.match(purlKeys(same)[0], /v4\.4\.0%252Bincompatible/);
+  // A spelling only scan knows still gets its own key.
+  const other = _test.v1CacheAliasPaths("https://b.example", requested, locator, body, "all", "pkg:golang/github.com/gofrs/UUID@v4.4.0%2Bincompatible");
+  const added = urls(other).filter((u) => !urls(same).includes(u));
   assert.equal(added.length, 1);
-  assert.match(added[0], /v4\.4\.0%252Bincompatible/);
+  assert.match(added[0], /UUID/);
 });
 
 test("a canonical purl that is not a purl is not made into a cache key", () => {
@@ -5569,8 +5573,23 @@ test("one coordinate is one cache key however it is spelled", async () => {
   assert.equal(normalizePurl("  pypi/x@1  "), "pkg:pypi/x@1");
   // Namespace, name and version belong to the package manager. Folding their
   // case would merge coordinates that really are different.
-  assert.equal(normalizePurl("pkg:npm/@Scope/Name@1.0.0"), "pkg:npm/@Scope/Name@1.0.0");
+  assert.equal(normalizePurl("pkg:npm/@Scope/Name@1.0.0"), "pkg:npm/%40Scope/Name@1.0.0");
   assert.equal(normalizePurl(""), "");
+  // Their percent-encoding is canonical, as scan and packageurl-js write it.
+  for (const [spelling, canonical] of [
+    ["pkg:npm/@s/n@1.0.0", "pkg:npm/%40s/n@1.0.0"],
+    ["pkg:npm/%40s/n@1.0.0", "pkg:npm/%40s/n@1.0.0"],
+    ["npm/@s/n", "pkg:npm/%40s/n"],
+    ["pkg:golang/github.com/a/b@v4.4.0+incompatible", "pkg:golang/github.com/a/b@v4.4.0%2Bincompatible"],
+    ["pkg:golang/github.com/a/b@v4.4.0%2bincompatible", "pkg:golang/github.com/a/b@v4.4.0%2Bincompatible"],
+    ["pkg:deb/debian/curl@1:7.88.1-10", "pkg:deb/debian/curl@1:7.88.1-10"],
+    ["pkg:deb/debian/curl@1%3A7.88.1-10", "pkg:deb/debian/curl@1:7.88.1-10"],
+    ["pkg:maven/org.a/b@1.0?type=jar#sub/path", "pkg:maven/org.a/b@1.0?type=jar#sub/path"],
+    ["pkg:npm/bad%zz@1", "pkg:npm/bad%25zz@1"],
+  ]) {
+    assert.equal(normalizePurl(spelling), canonical, spelling);
+    assert.equal(normalizePurl(canonical), canonical, `${canonical} is not stable`);
+  }
 
   // And the keying that follows from it: asked one way, then the other, the
   // second spelling must not reach the backend again.
@@ -5609,6 +5628,56 @@ test("one coordinate is one cache key however it is spelled", async () => {
   } finally {
     await backend.close();
   }
+});
+
+test("a PURL in a raw query string keeps its + and meets scan's encoding", async () => {
+  // Sent as people type them, not encodeURIComponent'd: a literal `+` read by
+  // form rules became a space, and a decoded `@` scope missed `%40` keys.
+  for (const [first, respellings] of [
+    ["pkg:golang/github.com/a/b@v4.4.0+incompatible", ["pkg:golang/github.com/a/b@v4.4.0%2Bincompatible", "golang/github.com/a/b@v4.4.0%252Bincompatible"]],
+    ["npm/@s/n@1.0.0", ["pkg:npm/%40s/n@1.0.0", "pkg:npm/%2540s/n@1.0.0", "pkg%3Anpm%2F%40s%2Fn%401.0.0"]],
+  ]) {
+    const canonical = _test.normalizePurl(first);
+    const backend = await mockBackend({
+      v1: () => ({ decision: "allow", purl: canonical, sha256: null, severity: "benign", fires_at: -1, findings: [], engine_version: "2.11.0", analyzed_at: "2026-09-01T00:00:00Z" }),
+    });
+    const env = testEnv(backend.url);
+    const ask = async (raw) => {
+      const ctx = waitCtx();
+      const res = await handle(new Request(`http://beamline/v1/lookup?purl=${raw}`), env, ctx.ctx);
+      await ctx.flush();
+      return res;
+    };
+    try {
+      const res = await ask(first);
+      assert.equal(res.status, 200);
+      assert.equal(backend.hits.v1, 1);
+      for (const raw of respellings) {
+        const again = await ask(raw);
+        assert.equal(again.headers.get("x-beamline-source"), "cache", `${raw} missed the cache`);
+      }
+      assert.equal(backend.hits.v1, 1, "a respelling should not reach the backend");
+    } finally {
+      await backend.close();
+    }
+  }
+});
+
+test("a flush by a decoded npm scope drops a verdict scan filed encoded", async () => {
+  const { v1CachePath, memoryCache } = _test;
+  const PURL = "pkg:npm/%40s/n@1.0.0";
+  const SHA = "e".repeat(64);
+  const document = JSON.stringify({ purl: PURL, sha256: SHA, severity: "benign", fires_at: -1, findings: [], status: "analyzed" });
+  const env = testEnv(DEAD, { cache: memoryCache() });
+  const paths = [v1CachePath(null, [{ type: "purl", value: PURL }], "references"), v1CachePath(SHA, [], "references")];
+  for (const path of paths) {
+    await env.cache.put(new Request(`http://beamline${path}`), new Response(document, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } }));
+  }
+  const res = await handle(withToken("/v1/flush?purl=npm/@s/n@1.0.0", { method: "POST" }), env, noopCtx());
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.keys_dropped, paths.length);
+  assert.deepEqual(body.locators.map((l) => l.locator).sort(), [`purl=${PURL}`, `sha256=${SHA}`].sort());
 });
 
 test("flush drops every key an artifact is filed under, and its children", async () => {

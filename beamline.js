@@ -974,7 +974,7 @@ async function handleV1Lookup(env, ctx, url) {
   const budgetRaw = url.searchParams.get("false_positive_budget");
   const budget = parseFalsePositiveBudget(budgetRaw);
   const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
-  const purls = url.searchParams.getAll("purl").map((value) => normalizePurl(value)).filter(Boolean);
+  const purls = queryValues(url, "purl").map((value) => normalizePurl(value)).filter(Boolean);
   const urls = url.searchParams.getAll("url").map((value) => value.trim()).filter(Boolean);
   const shas = url.searchParams.getAll("sha256").map((value) => value.trim().toLowerCase()).filter(Boolean);
   // One kind of locator per request. A digest names bytes, a PURL a release, a
@@ -1466,19 +1466,23 @@ function v1CacheAliasPaths(origin, requestedPath, locator, body, follow, canonic
   // one way the normalizer writes it, which is the only spelling every other
   // spelling can agree on.
   //
-  // Without this a cache keyed on the caller's text holds one entry per way
-  // of writing a coordinate. Measured: `@v4.4.0+incompatible` and
-  // `@v4.4.0%2Bincompatible` are one artifact by sha and were two entries
-  // here, so the second spelling to arrive bought an analysis the first had
-  // already paid for. Go pseudo-versions make that spelling common.
-  if (releaseLookup && canonicalPurl) paths.add(v1CachePath(null, [{ type: "purl", value: canonicalPurl }], follow, full));
+  // normalizePurl already merges the spellings it can see: case, prefix and
+  // percent-encoding. This and the stored row's PURL below go through it too,
+  // so they agree with the caller's key wherever scan agrees with the
+  // normalizer, and add a key only where scan knows a spelling it does not.
+  // Measured before encoding was canonical: `@v4.4.0+incompatible` and
+  // `@v4.4.0%2Bincompatible` were two entries for one artifact, and the
+  // second spelling to arrive bought an analysis the first had paid for.
+  if (releaseLookup) {
+    const purl = cleanPurl(normalizePurl(canonicalPurl));
+    if (purl) paths.add(v1CachePath(null, [{ type: "purl", value: purl }], follow, full));
+  }
   const sha = v1DecisionSha(body);
   if (sha) paths.add(v1CachePath(sha, [], follow, full));
   const row = parseJson(body);
   if (row && !Array.isArray(row) && typeof row === "object") {
-    if (releaseLookup && typeof row.purl === "string" && row.purl.trim()) {
-      paths.add(v1CachePath(null, [{ type: "purl", value: row.purl.trim() }], follow, full));
-    }
+    const rowPurl = releaseLookup ? cleanPurl(normalizePurl(row.purl)) : null;
+    if (rowPurl) paths.add(v1CachePath(null, [{ type: "purl", value: rowPurl }], follow, full));
     if (typeof row.url === "string" && validArtifactUrl(row.url.trim())) {
       paths.add(v1CachePath(null, [{ type: "url", value: row.url.trim() }], follow, full));
     }
@@ -2383,7 +2387,7 @@ async function handleV1Flush(env, ctx, url) {
  * @returns {{locator: Locator|null, error?: undefined}|{error: Response}}
  */
 function oneLocator(url) {
-  const purl = normalizePurl(url.searchParams.get("purl"));
+  const purl = normalizePurl(queryValues(url, "purl")[0]);
   const artifactUrl = (url.searchParams.get("url") || "").trim();
   const sha256 = (url.searchParams.get("sha256") || "").trim().toLowerCase();
   if (Number(Boolean(purl)) + Number(Boolean(artifactUrl)) + Number(Boolean(sha256)) > 1) {
@@ -2998,7 +3002,7 @@ async function v1Dispatch(env, ctx, job, pass) {
     // the side that runs the normalizer, and it answers in the caller's words
     // by design. Used for filing, never for answering - the body keeps the
     // spelling the caller used, because that is the question they asked.
-    const canonicalPurl = locator?.type === "purl" ? cleanPurl(upstream.headers.get("X-Scan-Purl")) : null;
+    const canonicalPurl = locator?.type === "purl" ? cleanPurl(normalizePurl(upstream.headers.get("X-Scan-Purl"))) : null;
     if (canonicalPurl && canonicalPurl !== locator.value) {
       logLine("v1_purl_canonical", { asked: locator.value, canonical: canonicalPurl, ...ids });
     }
@@ -5098,6 +5102,16 @@ function cleanOrigin(raw) {
 // and version belong to the package manager, and folding those would merge
 // coordinates that really are distinct.
 //
+// Their percent-encoding is not theirs, though, and is made canonical: each
+// namespace segment, the name and the version are decoded and re-encoded the
+// way the spec and packageurl-js write them. `pkg:npm/@s/n@1` and
+// `pkg:npm/%40s/n@1` are one package, and so are `@v1+incompatible` and
+// `@v1%2Bincompatible`. Scan writes the encoded form; a caller's query string
+// usually arrives decoded. Left as sent, those were two keys for one answer:
+// a flush by the caller's spelling found nothing under scan's, and a lookup by
+// one missed a verdict filed under the other. Qualifiers and subpath are kept
+// as sent.
+//
 // Applied where the locator is parsed rather than where the key is built, so
 // the canonical spelling is also what reaches scan. A caller who writes `PKG:`
 // gets an answer instead of the 400 the raw text used to earn, and the PURL
@@ -5113,7 +5127,69 @@ function normalizePurl(raw) {
   const slash = rest.indexOf("/");
   // Not a coordinate this can canonicalize. Hand it on and let validation say so.
   if (slash < 1) return `pkg:${rest}`;
-  return `pkg:${rest.slice(0, slash).toLowerCase()}${rest.slice(slash)}`;
+  const type = rest.slice(0, slash).toLowerCase();
+  const after = rest.slice(slash + 1);
+  const tailAt = after.search(/[?#]/);
+  const coordinate = tailAt < 0 ? after : after.slice(0, tailAt);
+  const tail = tailAt < 0 ? "" : after.slice(tailAt);
+  // The version follows the first `@` in the last segment. A decoded npm scope
+  // puts an `@` at the front of an earlier one, which is why not the last `@`.
+  const at = coordinate.indexOf("@", coordinate.lastIndexOf("/") + 1);
+  const path = at < 0 ? coordinate : coordinate.slice(0, at);
+  const version = at < 0 ? "" : `@${purlSegment(coordinate.slice(at + 1))}`;
+  return `pkg:${type}/${path.split("/").map(purlSegment).join("/")}${version}${tail}`;
+}
+
+// One PURL component in its canonical encoding. `:` stays bare, as the spec
+// and packageurl-js both write it. Idempotent: an encoded component decodes to
+// what it says and is encoded back to the same text.
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function purlSegment(text) {
+  return encodeURIComponent(decodeLoose(text)).replace(/%3A/gi, ":");
+}
+
+// Percent-decoding that tolerates bad escapes. Each run of escapes is decoded
+// on its own, and a run that is not valid UTF-8 is left exactly as written:
+// whatever the caller sent still turns into some key, and a malformed one
+// does not throw.
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function decodeLoose(text) {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
+// Every value of one query parameter, decoded as a URI component rather than
+// as a form field.
+//
+// URLSearchParams follows the form rules, which read `+` as a space. A PURL
+// carries a literal `+` wherever a version has build metadata — Go's
+// `@v4.4.0+incompatible` is common — and searchParams turned that into
+// `v4.4.0 incompatible`: a coordinate no registry has, answered `unanalyzed`
+// while the real one held a verdict. Measured live.
+/**
+ * @param {URL} url
+ * @param {string} name
+ * @returns {string[]}
+ */
+function queryValues(url, name) {
+  const out = [];
+  for (const pair of url.search.slice(1).split("&")) {
+    const eq = pair.indexOf("=");
+    const key = eq < 0 ? pair : pair.slice(0, eq);
+    if (decodeLoose(key) === name) out.push(decodeLoose(eq < 0 ? "" : pair.slice(eq + 1)));
+  }
+  return out;
 }
 
 // A PURL from a backend header, bounded before it can become a cache key.

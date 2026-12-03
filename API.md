@@ -1,48 +1,43 @@
 # Beamline API
 
-Three routes. `/v1/lookup` reports what is already known; `/v1/analyze` finds
-out; `/v1/flush` forgets.
-
-`GET /` serves the API documentation.
+Beamline tells you whether a software artifact is hostile. `/v1/lookup` reports
+what is already known, `/v1/analyze` finds out, and `/v1/flush` forgets.
 
 ```
-GET  /v1/lookup?purl={purl}                   free, cacheable, never analyzes
-GET  /v1/lookup?url={url}                     exact URL; same cache behavior
-GET  /v1/lookup?sha256={64hex}
-GET  /v1/lookup?purl=a&purl=b                 up to 50 per URL
-POST /v1/analyze?purl={purl}                  answers from cache or spends an
-POST /v1/analyze?url={url}                    exact URL; scan fetches and hashes it
-POST /v1/analyze?sha256={64hex}&refresh=1     reconcile Hopper; analyze if stale
-POST /v1/analyze                              analysis slot; streams. The
-                                              artifact may be the raw body
-POST /v1/flush?purl=|url=|sha256={64hex}      forget every cached answer for
-                                              one artifact; token required
+GET  /v1/lookup?purl={purl}                 what is known about a release
+GET  /v1/lookup?url={url}                   ... about an exact URL
+GET  /v1/lookup?sha256={64hex}              ... about exact bytes
+GET  /v1/lookup?purl=a&purl=b               up to 50 per request
 
-GET  /healthz    (also /_/health)             liveness; no token required
-GET  /_/routes                                the router's own reasoning;
-                                              token required
+POST /v1/analyze?purl={purl}                analyze a release; streams
+POST /v1/analyze?url={url}                  analyze what a URL serves
+POST /v1/analyze?sha256={64hex}&refresh=1   re-analyze bytes already held
+POST /v1/analyze                            analyze the request body
+
+POST /v1/flush?purl=|url=|sha256=           forget the cached answers for one
+                                            artifact; token required
+
+GET  /healthz                               liveness
 ```
 
-Only `/v1/analyze` costs anything, and only when the answer is not already
-known.
+A lookup never starts an analysis. An analyze call starts one only when the
+answer is not already known. A typical client looks up first and analyzes only
+what comes back `unanalyzed`.
 
-Client authentication is optional. If `BEAMLINE_TOKEN` is set, API routes
-require `Authorization: Bearer …`; if it is absent, lookups and analyses take no
-token. The documentation and health routes are public either way.
+## Authentication
 
-Operational requests take a token either way: `/v1/flush`, `/_/routes`, and
-any request carrying `X-Beamline-Pin`. Any token beamline recognizes will do —
-a customer token from https://console.atomdrift.com/ or one in `BEAMLINE_TOKEN`.
-Without one they are a `401`, refused before the quota counts them.
+A token is optional for lookups and analyses. Send one as
+`Authorization: Bearer …` to raise your quota. `/v1/flush` always requires one.
+Get a token at https://console.atomdrift.com/.
 
-A client token authenticates you to us and travels no further; beamline holds
-separate credentials for its backends.
+A self-hosted deployment may require a token on every API route. Your token
+goes no further than Beamline.
 
 ## Quotas
 
-Requests are counted per UTC day: per org for a customer token, and per
-address otherwise (an IPv6 caller by its /64). Documentation and health routes
-are not counted, and neither is a refused request.
+Requests are counted per UTC day: per organization with a token, otherwise per
+address (per /64 for IPv6). Refused requests and the health route are not
+counted.
 
 | caller | requests per day |
 | --- | --- |
@@ -55,31 +50,41 @@ are not counted, and neither is a refused request.
 | Zero-Day Enhanced | 100,000 |
 | Zero-Day Critical | 1,000,000 |
 
-Past it, every request is a `429` with code `quota_exceeded` and a
-`Retry-After` naming the seconds until UTC midnight. Get a token, or a larger
-quota, at https://console.atomdrift.com/; past Zero-Day Critical, write to
+Over quota, every request is a `429` with code `quota_exceeded` and a
+`Retry-After` giving the seconds until UTC midnight. Get a larger quota at
+https://console.atomdrift.com/. For more than Zero-Day Critical, write to
 support@isotope13.io.
 
 ## Keys
 
-Both keys travel as query parameters. A PURL's grammar carries `?` and `#`, and
-in a path segment everything after a raw `?` is parsed as the URL's query
-string — a qualified PURL would silently become a different one.
+Name an artifact by `purl`, `url`, or `sha256`, and use only one kind per
+request. Each names something different:
 
-The `pkg:` prefix is optional and the scheme and type are case-folded, so
-`npm/left-pad@1.3.0` and `PKG:NPM/left-pad@1.3.0` are one key. The rest is left
-as sent: npm grandfathered in mixed-case names.
+| key | names | format |
+| --- | --- | --- |
+| `purl` | A release. | A package URL; see below. |
+| `url` | Whatever a server sends today. | An absolute `http` or `https` URL without credentials, percent-encoded. Beamline fetches it verbatim. |
+| `sha256` | Exact bytes. | 64 hexadecimal characters. |
 
-An exact `url` is an absolute `http` or `https` URL. Encode it as a query
-parameter; scan fetches that URL verbatim and returns the resulting SHA-256.
-The URL, resolved PURL when known, and SHA-256 are cache aliases, so later
-lookups can use whichever spelling they have.
+Mixing kinds is refused with `409 multiple_locators`. If you hold both a digest
+and a PURL, ask by digest for those bytes or by PURL for the release.
 
-Name the artifact one way per request: `purl`, `url`, or `sha256`. Each names
-something different — a release, whatever a server sends today, exact bytes —
-and an answer to one is not an answer to another, so a request naming more
-than one kind is refused with `409 multiple_locators`. Holding both a digest
-and a PURL, ask by the digest for those bytes, or by the PURL for the release.
+Once an artifact is analyzed, its URL, its PURL when known, and its SHA-256 all
+find the answer.
+
+### PURL spelling
+
+- The `pkg:` prefix is optional, and the type is case-insensitive:
+  `npm/left-pad@1.3.0` and `PKG:NPM/left-pad@1.3.0` are the same package.
+- Namespace, name, and version keep their case.
+- `@` and `+` may be sent raw or percent-encoded: `npm/@types/node@22.0.0`
+  equals `npm/%40types/node@22.0.0`, and `@v4.4.0+incompatible` equals
+  `@v4.4.0%2Bincompatible`.
+
+Responses carry the canonical spelling, such as
+`pkg:npm/%40types/node@22.0.0`. Match a reply to its request by position or by
+parsed coordinate, not by string. To prove that two spellings are one package,
+compare `sha256`.
 
 ## GET /v1/lookup
 
@@ -87,84 +92,82 @@ and a PURL, ask by the digest for those bytes, or by the PURL for the release.
 $ curl 'https://api.atomdrift.org/v1/lookup?purl=npm/left-pad@1.3.0'
 {
   "status": "analyzed",
-  "purl": "npm/left-pad@1.3.0",
+  "purl": "pkg:npm/left-pad@1.3.0",
   "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
   "severity": "benign",
   "fires_at": -1,
   "findings": [],
   "engine_version": "2.8.0",
-  "analyzed_at": "2026-08-01T00:00:00Z"
+  "analyzed_at": "2026-08-01T00:00:00Z",
+  "schema": 3
 }
 ```
 
-`purl` comes back in its canonical spelling, which is the one you sent unless
-you spelled it another way. The `pkg:` prefix is optional and the scheme and
-type are case-insensitive, so `pypi/x@1`, `pkg:pypi/x@1` and `pkg:PyPI/x@1` are
-one coordinate, one cache entry, and one answer — reply and request match on
-the coordinate rather than on the characters. Namespace, name and version are
-left alone: those belong to the package manager, and folding them would merge
-packages that really are different. `sha256` is the identity; compare it when
-two spellings must be proven to be one package.
+Repeat `purl` or `sha256` to ask about several artifacts, up to 50 per request;
+more is a `413`. One parameter answers with one object. A repeated parameter
+answers with a list, in the order asked.
 
-Repeat `purl` to ask about several. One package answers with one object; a
-repeated parameter answers with a list, in the order asked. The shape follows
-the question, not the data, so a caller that always asks about one always gets
-one.
-
-A versioned PURL can name several payloads, such as a wheel and a source
-distribution. The corpus selects the analyzed payload with the lowest level
-greater than `-1`. If none fires, a clean (`-1`) result precedes a missing level.
-Equal levels prefer the most recent analysis, then the SHA-256 for a stable
-tie-break. The returned digest and findings belong to that selected payload.
-A versionless lookup retains its newest-analysis behavior. Use `sha256` for
-the verdict on specific bytes; an exact-artifact answer does not populate the
-release's PURL cache.
-
-Repeat `sha256` the same way to ask about several exact artifacts — a
-directory of files, say. They answer with a list in the order asked.
-
-A batch that misses the cache is split across the workers and asked in
-parallel, so the list may be assembled from several of them. A share no worker
-could answer comes back `unavailable` row by row; the rest are still answered.
-
-Over 50 packages or digests is a `413`. There is no batch limit on `/v1/analyze` because it
-takes one package.
+For an exact URL, use one `url` parameter. The response echoes `url` as sent.
+It may include a resolved `purl`, and includes `sha256` when the artifact was
+fetched.
 
 `HEAD` takes the same parameters and returns the same status and headers with
-no body. It is a full lookup: it reads the cache, may ask a worker, and counts
-against your quota like a `GET`.
+no body. It counts against your quota like a `GET`.
 
-For an exact URL, use one `url` parameter. The response includes `url` exactly
-as sent; it may also include a resolved `purl` and includes `sha256` when the
-analysis fetched the artifact successfully.
+### Releases with several payloads
+
+A versioned PURL can name several payloads, such as a wheel and a source
+distribution. The answer describes the worst one:
+
+1. The analyzed payload with the lowest `fires_at` above `-1`.
+2. If none fires, a clean (`-1`) payload before one with no level.
+3. On equal levels, the most recent analysis.
+
+The returned `sha256` and `findings` belong to that payload. A versionless
+lookup returns the newest analysis. For the verdict on specific bytes, ask by
+`sha256`.
 
 ## POST /v1/analyze
 
-Name a package, or send the artifact itself. A caller holding bytes nobody
-has published — a build output, a file off disk, something pulled from a
-mirror — has nothing to locate them by, and publishing first in order to find
-out what you have is the wrong way round.
+Analyzes one artifact per request: named by `purl`, `url`, or `sha256`, or sent
+as the request body.
 
-To analyze an already-resolved artifact URL, use
-`POST /v1/analyze?url=https%3A%2F%2F…`. Scan fetches that exact URL, computes the
-SHA-256, and Beamline stores the result under the URL and digest (and under a
-PURL when scan supplies one).
+### Reading the response
 
-### Refreshing a stored sample
+The reply is newline-delimited JSON: progress frames while the analysis runs,
+then the assessment. **Read lines until one carries `status`. That line is the
+answer.**
 
-`POST /v1/analyze?sha256={64hex}&refresh=1` is the rescan path for a sample
-already stored in Hopper. `refresh=1` skips Beamline's Cache API and KV reads,
-so the request always reaches Scan. A current Scan-local verdict may answer
-immediately; otherwise Scan asks Hopper's authoritative side and reuses its
-verdict only when `traits_version` matches the traits version Scan currently
-has loaded. If it does not match (or no verdict exists), Scan fetches the
-immutable bytes from Hopper and processes them through the normal analysis
-path. Cleave's content-addressed analysis cache remains enabled.
+```
+$ curl -sN -X POST \
+    'https://api.atomdrift.org/v1/analyze?purl=pypi/tensorflow@2.15.0'
+{"state":"analyzing","elapsed_ms":1002,"phase":"fetch","phase_state":"started",…}
+{"state":"analyzing","elapsed_ms":6004,"phase":"unpack","phase_state":"started",…}
+{"status":"analyzed","purl":"pkg:pypi/tensorflow@2.15.0","fires_at":-1,…}
+```
 
-The terminal assessment is written back under the ordinary SHA cache key;
-`refresh` is not part of that key. A newly processed assessment is also
-published to Hopper through Scan's normal result path. Only the exact spelling
-`refresh=1` opts in.
+- **A stream that ends without a `status` line was cut short, not answered.**
+  Retry it. The analysis finishes regardless, so the retry usually answers in
+  milliseconds, and a retry during the run rejoins it rather than starting a
+  second one.
+- An answer that is already known, or an analysis that finishes quickly, is a
+  single line with no progress frames.
+- The heaviest packages take up to 30 minutes. The connection stays open
+  throughout, so set your client timeout accordingly.
+
+Progress frames keep the connection alive and show that a long analysis is not
+hung. You may ignore them. If you display them:
+
+- `phase` names the current step and `phase_state` is `started`, `running`, or
+  `completed`. Treat `phase` as a display string.
+- `elapsed_ms` and `total_elapsed_ms` never go backwards.
+- A frame with `"state":"resumed"` means the analysis moved to another worker.
+  Phases start over. It carries no `status`, so keep reading.
+
+### Uploading an artifact
+
+To analyze unpublished bytes (a build output, a file from disk, a mirror
+download), send them as the request body:
 
 ```
 $ curl -sN -X POST --data-binary @suspect.tgz \
@@ -172,121 +175,67 @@ $ curl -sN -X POST --data-binary @suspect.tgz \
     'https://api.atomdrift.org/v1/analyze'
 ```
 
-The digest is the identity, so two callers uploading the same artifact share one
-analysis exactly as two naming one PURL do. `?purl=` may accompany the bytes:
-it is grafted onto the report as registry provenance and echoed in each
-finding's `pkg`.
+- Uploads are capped at 16 MiB. Name anything larger by `purl`.
+- `?purl=` may accompany the bytes. It records where they came from and is
+  echoed in each finding's `pkg`; the verdict is still about the bytes.
+- Two callers uploading the same bytes share one analysis.
 
-Uploads are capped at 16 MiB — the artifact is held in memory so a worker that
-refuses can be offered the same bytes. Anything larger belongs in a registry,
-which is what `?purl=` is for. An empty body is `empty_artifact`; one over the
-cap is `artifact_too_large`.
+### Analyzing a URL
 
-The reply is newline-delimited JSON: progress while the run is going, then the
-assessment. **Read lines until one carries `status`. That is the answer.**
+`POST /v1/analyze?url=https%3A%2F%2F…` fetches that exact URL and reports the
+SHA-256 of what it received. A URL can serve different bytes tomorrow, so
+compare the response's `sha256` with the digest of the bytes you deliver.
 
-```
-$ curl -sN -X POST \
-    'https://api.atomdrift.org/v1/analyze?purl=pypi/tensorflow@2.15.0'
-{"state":"analyzing","elapsed_ms":1002,"total_elapsed_ms":1002,"phase":"fetch","phase_state":"started","phase_elapsed_ms":0,"request_id":"…","purl":"pypi/tens…"}
-{"state":"analyzing","elapsed_ms":6004,"total_elapsed_ms":6004,"phase":"fetch","phase_state":"completed","phase_elapsed_ms":5002,"request_id":"…","purl":"pypi/tens…"}
-{"state":"analyzing","elapsed_ms":6004,"total_elapsed_ms":6004,"phase":"unpack","phase_state":"started","phase_elapsed_ms":0,"request_id":"…","purl":"pypi/tens…"}
-{"state":"analyzing","elapsed_ms":11006,"total_elapsed_ms":11006,"phase":"unpack","phase_state":"completed","phase_elapsed_ms":5002,"request_id":"…","purl":"pypi/tens…"}
-{"status":"analyzed","purl":"pypi/tensorflow@2.15.0","fires_at":-1,…}
-```
+### Re-analyzing by digest
 
-Progress frames carry `state`, `purl`, `elapsed_ms`, `total_elapsed_ms`, `phase`,
-`phase_state`, `phase_elapsed_ms`, `phase_started_at`, and `request_id`. Phase
-states are `started`, `running`, and `completed`. When scan does not report a
-phase, Beamline uses `phase: "unknown"` rather than emitting a null phase.
-For uploads without a PURL, progress identifies the artifact with `sha256`, not
-`purl`. A PURL supplied alongside an upload remains provenance and is returned
-as `purl`.
-Beamline emits a completion frame when a phase changes and immediately before
-the assessment. These fields are stream telemetry only; they are not stored in
-the verdict cache.
+`POST /v1/analyze?sha256={64hex}&refresh=1` re-analyzes bytes Beamline already
+holds. It skips the cache. If the existing verdict was produced under the
+current detection rules it is returned; otherwise the bytes are analyzed again
+and the new answer replaces the cached one.
 
-A `{"state":"resumed","worker":"…"}` frame means the scan worker serving the run
-was lost — taken down, upgraded, gone silent, or unable to reach a dependency —
-and Beamline handed the run to another one without interrupting your stream.
-It carries no `status`, so the
-rule above still holds: keep reading until a line carries one. Expect the phase
-sequence to restart after it, since the replacement worker reports its own
-phases. Elapsed times do not go backwards across a resume; Beamline keeps the
-request clock, not the worker.
+`refresh=1` is required with `sha256`, and only that exact spelling counts.
 
-For PURL analyses, `purl:registry` identifies registry metadata lookup,
-`purl:payload` identifies fetching the initial package payload, and
-`purl:registry-document` identifies the registry-document fallback. The later
-`fetch+graft` phase is dependency retrieval and grafting, not initial payload
-acquisition.
+### Following references
 
-### Following discovered references
-
-The requested artifact is always retrieved and analyzed. `follow` controls
-which references discovered *inside* that artifact are also retrieved,
-analyzed, and folded into its verdict:
+The requested artifact is always analyzed. `follow` selects which references
+found *inside* it are also fetched, analyzed, and folded into its verdict:
 
 | value | follows |
 | --- | --- |
 | `none` | Nothing beyond the requested artifact. |
 | `dependencies` | Dependencies declared in manifests and lockfiles. |
 | `references` | Packages and URLs named by install or download commands. |
-| `ci-actions` | Third-party CI actions; also implies `dependencies`. |
+| `ci-actions` | Third-party CI actions; implies `dependencies`. |
 | `all` | Every category above. |
 
-Values may be comma-separated or repeated:
+Values may be comma-separated or repeated: `follow=dependencies,references` or
+`follow=dependencies&follow=references`. Limits on depth, size, and fan-out
+still apply.
 
-```
-POST /v1/analyze?purl=…&follow=none
-POST /v1/analyze?purl=…&follow=dependencies,references
-POST /v1/analyze?purl=…&follow=dependencies&follow=references
-```
-
-#### Defaults
-
-Omitting `follow` selects a default from how you named the artifact, on the
-principle that we follow what your own resolution cannot show you:
+Without `follow`, the default depends on how you named the artifact:
 
 | named by | default | why |
 | --- | --- | --- |
-| `purl`, `sha256` | `references` | You walked a dependency graph to produce this name, and you are asking about it package by package. What that walk cannot show you is an install or download command fetching something no manifest declares. |
-| `url` | `none` | You hold the exact set of URLs already — a proxy resolved every one of them for you. |
-| uploaded bytes | `all` | Bytes name nothing. There is no resolution behind them and no lockfile beside them, so whatever is inside them is discoverable nowhere else. |
+| `purl`, `sha256` | `references` | Your dependency graph already names each package. It cannot show an install or download command that fetches something no manifest declares. |
+| `url` | `none` | You already hold every URL. |
+| uploaded bytes | `all` | Bytes come with no dependency graph and no lockfile, so nothing else reveals what they reference. A PURL sent alongside does not change this. |
 
-A PURL sent alongside an upload names provenance, not the artifact in hand, so
-an upload keeps the upload default.
+`/v1/lookup` takes `follow` too, with the same defaults.
 
-An explicit `follow` selection replaces the configured categories after scan
-validates it. Scan's depth, size, and fan-out limits still apply.
+A wider answer can serve a narrower question. If you ask `follow=none` and an
+`all` verdict is already known, you get the `all` verdict: a hostile dependency
+makes the answer hostile, and `findings[].pkg` names the component. The
+`X-Beamline-Follow` response header names the policy that answered when it is
+not the one you asked for. A narrower answer is never served for a wider
+question.
 
-Verdicts are cached per policy. `follow=none` and `follow=all` are separate
-entries for one artifact and neither is served for the other's question, so
-asking a non-default policy twice still costs one analysis. `/v1/lookup` takes
-`follow` too, and resolves the same defaults — a lookup and an analysis that
-name a package the same way read and write the same entry.
-
-Progress frames exist
-because a silent connection is one an intermediary will eventually cut, and
-because a six-minute analysis and a hung one are otherwise indistinguishable.
-Ignore them if you like; they are never the answer.
-
-An analysis that finishes before the first frame is due emits only the assessment,
-so a fast call is a single JSON object.
-
-**A stream that ends without a status was cut short, not answered.** Retry it.
-Nothing is lost: the worker finishes regardless and files the verdict, so the
-retry usually answers from the index in milliseconds. Reconnecting rejoins the
-run already in progress rather than starting a second one.
-
-Analyses run to 30 minutes on the heaviest packages. The connection is simply
-held.
+`follow` therefore limits what a new analysis does. It does not hide what an
+earlier, wider analysis found.
 
 ## POST /v1/flush
 
-Drops every cached answer for one artifact. Name it with `?purl=`, `?url=`, or
-`?sha256=` — exactly one, the same locators `/v1/lookup` takes. It needs a
-bearer token even on a deployment whose other routes are open.
+Forgets every cached answer for one artifact, named by exactly one of `?purl=`,
+`?url=`, or `?sha256=`. Requires a token.
 
 ```
 $ curl -X POST -H "Authorization: Bearer $TOKEN" \
@@ -301,151 +250,104 @@ $ curl -X POST -H "Authorization: Bearer $TOKEN" \
  "keys_examined":42,"keys_dropped":4}
 ```
 
-Nothing is re-analyzed. The next `/v1/lookup` reports `unanalyzed` and the next
-`/v1/analyze` spends a slot.
-
-An artifact is not one cache entry. It has one per follow policy, one per
-response shape (`full=1` is stored separately), and one per name that reaches
-it. A flush clears all of them for the locator you named, then reads what it
-found: a stored verdict names the artifact's other names — the digest it
-resolved to, the URL it was fetched from, the PURL scan normalized it to — and
-those are cleared too, and so on until nothing new turns up. Without that a
-flush by PURL would leave the digest entry holding the answer just dropped, and
-the next caller with a lockfile hash would read it.
-
-`locators` lists every name reached and how many of its keys held something.
-`keys_examined` counts the keys looked at, `keys_dropped` those that held an
-answer in any layer. `caches` says the same per layer, in the order a lookup
-reads them: `edge` is the Cache API in the data center that answered the
-flush, `kv` is Workers KV, and `zone` is every other data center. The first two
-count keys that held an answer and were dropped. The zone is reached by URL
-without looking, so it counts keys purged. Flushing something never cached is
-a `200` with `keys_dropped: 0`: a flush is a statement about the state
-afterwards, so asking twice is not an error.
-
-The walk is bounded at 16 names. Reaching that bound is not reported as an
-error — it is not reachable by any artifact with a normal set of aliases.
-
-A flush runs in one Cloudflare data center, and the edge cache does not
-replicate: deleting an entry there leaves every other data center's copy in
-place. So after clearing its own layers a flush asks the zone purge API to drop
-every key it examined from all of them. `caches.zone.purge` reports how that
-went. `ok` means every data center is clear. `unconfigured` means the deployment has no
-purge credential and only the data center that answered was cleared, which is
-what a local `node local.js` always says. A purge that fails is a `502` with
-`purge_failed`: KV and the local cache are already clear, so retrying costs
-one more purge and nothing else.
-
-Workers KV caches reads for a minute per data center. A data center that read
-the old verdict just before the flush may serve it for up to that minute, and
-may refile it in its edge cache from that read. Flush twice, a minute apart,
-when that window matters.
+- Flushing by one name clears the artifact under all its names and every
+  `follow` policy. `locators` lists the names reached.
+- Nothing is re-analyzed. Afterwards `/v1/lookup` reports `unanalyzed` and
+  `/v1/analyze` runs a new analysis.
+- `keys_dropped` counts the cached answers removed. Flushing something never
+  cached is a `200` with `keys_dropped: 0`.
+- A `502` with `purge_failed` means some locations may still hold the old
+  answer. Retry.
+- An old answer can still be served for up to a minute after a flush. Flush
+  again a minute later when that matters.
 
 ## Status and severity
 
-The response reports facts about the artifact and about Beamline separately.
-It does not make an install decision for the caller.
+A response reports facts about the artifact and about Beamline separately. It
+does not make the install decision for you.
 
 | `status` | means | `severity` |
 | --- | --- | --- |
-| `analyzed` | Beamline has an assessment. | Derived from `fires_at` at the requested budget. |
+| `analyzed` | Beamline has an assessment. | Derived from `fires_at` and your budget. |
 | `unanalyzed` | Nobody has analyzed this. | `unknown` |
-| `unavailable` | **We could not answer.** | `unknown` |
+| `unavailable` | **Beamline could not answer.** | `unknown` |
 
-`unanalyzed` and `unavailable` are deliberately distinct. You may reasonably
-install unanalyzed packages while refusing to install anything during an
-outage — or the reverse. A partial answer is never an HTTP error: if we can
-assess four of five packages, that is a `200` carrying four assessments and one
-`unavailable`.
+`unanalyzed` and `unavailable` are distinct so that your policy can treat them
+differently: you might install unanalyzed packages but refuse everything during
+an outage, or the reverse.
 
-An `unavailable` status carries `severity: "unknown"`, omits `fires_at`,
-`engine_version`, and `analyzed_at`, and carries an empty `findings` array. It
-is a statement about us, not about the artifact; there is nothing in it to read.
+A partial answer is never an HTTP error. Four of five packages assessed is a
+`200` with four assessments and one `unavailable`.
 
-It also carries a `cause`, which says which outage it was — the one thing in the
-row worth acting on:
+An `unavailable` row says nothing about the artifact. Its `cause` says what to
+do:
 
 | `cause` | means | what to do |
 | --- | --- | --- |
-| `saturated` | Every worker was busy. They answered promptly and correctly; they had no free slot. | Retry with backoff. A slot frees shortly. |
-| `mixed` | Some workers were busy, others could not be reached. | Retry with backoff. |
-| `unreachable` | No worker could be reached at all. | Treat as an outage. Retrying adds load to a fleet that is already down. |
-| `no_workers` | Beamline has no scan workers configured. | Configuration, not weather. It will not fix itself. |
-
-`cause` is distinct from `reason`, which explains a verdict about an artifact
-and is absent here — an `unavailable` row carries no verdict to explain.
+| `saturated` | Every worker was busy. | Retry with backoff. Capacity frees shortly. |
+| `mixed` | Some workers were busy; others could not be reached. | Retry with backoff. |
+| `unreachable` | No worker could be reached. | Treat as an outage. Retrying adds load to a service that is already down. |
+| `no_workers` | The deployment has no workers configured. | A configuration error. It will not fix itself. |
 
 ## The response object
 
-Fields with no value are omitted to save bandwidth. Unknown severity is
-`"unknown"`; empty collections are `[]`. Optional metadata and finding details
-must therefore be read by presence, not by expecting a `null` placeholder.
+Fields with no value are omitted, never `null`. Check optional fields for
+presence.
 
 | field | type | |
 | --- | --- | --- |
 | `status` | string | `analyzed`, `unanalyzed`, or `unavailable`. |
-| `purl` | string | The package, spelled as you asked; omitted when absent. |
-| `url` | string | The exact URL, spelled as you asked; omitted when absent. |
-| `sha256` | string | The exact bytes analyzed; omitted when absent. |
-| `severity` | string | `benign`, `suspicious`, `hostile`, `dual-use`, or `unknown`; computed from `fires_at` and the requested budget, except `dual-use`, which a review sets. |
-| `fires_at` | int | Tightest budget at which this grades hostile; omitted when no level applies. |
-| `reason` | string | One sentence from the analysis, when we have one; omitted otherwise. A review does not replace it. |
-| `label` | string | A person's ruling on these exact bytes: `good` (cleared; `fires_at` is `-1`), `bad` (confirmed malicious; `fires_at` is `0`), or `dual-use` (legitimate, but capable of misuse; `fires_at` stays as measured). Omitted when no review settled them. |
-| `cause` | string | Why we could not answer; present only on `unavailable`. |
+| `purl` | string | The package, in its canonical spelling. |
+| `url` | string | The exact URL, as sent. |
+| `sha256` | string | Digest of the exact bytes analyzed. |
+| `severity` | string | `benign`, `suspicious`, `hostile`, `dual-use`, or `unknown`. |
+| `fires_at` | int | How strongly the artifact grades hostile; lower is worse. See below. |
+| `reason` | string | One sentence from the analysis. |
+| `label` | string | A person's ruling on these exact bytes: `good`, `bad`, or `dual-use`. |
+| `cause` | string | Why Beamline could not answer. Only on `unavailable`. |
 | `findings` | array | At most three, worst first. Empty unless one fired. |
-| `engine_version` | string | Scanner build that produced it; omitted when absent. |
-| `traits_version` | string | Traits revision it was reached under; omitted when the answer names none, which means rules you cannot identify, not your own. |
-| `traits_at` | string | RFC 3339; when that traits revision's rules were written, the same way on every feed: later than yours means newer rules. Omitted when not known. |
-| `analyzed_at` | string | RFC 3339; omitted when absent. |
-| `schema` | int | The version of this shape; see [schema and min_schema](#schema-and-min_schema). |
+| `engine_version` | string | Scanner build that produced the verdict. |
+| `traits_version` | string | Revision of the detection rules the verdict was reached under. When omitted, the rules cannot be identified. |
+| `traits_at` | string | RFC 3339. When those rules were written. Later means newer rules. |
+| `analyzed_at` | string | RFC 3339. When the analysis ran. |
+| `schema` | int | Version of this shape; see [schema and min_schema](#schema-and-min_schema). |
 
 ### fires_at, false_positive_budget, and severity
 
-Same scale, different things. `fires_at` is **measured**: the tightest
-budget, in false positives per 100 million benign files, at which this
-artifact grades hostile. Lower is worse. `-1` fires at no budget at all;
-An omitted `fires_at` means no level applies to the record.
+`fires_at` and `false_positive_budget` share one scale: false positives per 100
+million benign files.
 
-`false_positive_budget` is **chosen**: how many false positives per 100 million
-you will tolerate. Pass it to either route; the default is 25. We recommend
-choosing a value from 1 to 250. Values through 3000 are accepted; larger values
-are rejected.
+- `fires_at` is **measured**: the tightest budget at which this artifact grades
+  hostile. Lower is worse. `-1` means it never fires. It is omitted when no
+  level applies.
+- `false_positive_budget` is **chosen**: how many false positives you will
+  tolerate. Pass it to either route. The default is 25; the recommended range
+  is 1 to 250. Values through 3000 are accepted.
 
-```
-?false_positive_budget=25     strict policy
-?false_positive_budget=250    recommended upper end
-```
+Beamline derives `severity` from the two:
 
-Beamline derives `severity` from the measured level: `-1` is `benign`; a level
-at or below the requested budget is `hostile`; a level above the budget but no
-higher than 100 times it (never below 500, never above 25000) is `suspicious`;
-and anything looser is `benign`. At the default budget of 25, `suspicious`
-runs through 2500. The
-caller can still use `fires_at` directly for additional policy decisions.
-
-A review outranks the measurement, and arrives as `label` rather than as a
-sentence to parse. `good` and `bad` set the level (`-1` and `0`), so
-the severity follows. `dual-use` leaves the level as measured and is its own
-severity at every budget: the artifact does what it looks like, a person judged
-it legitimate, and whether that is acceptable is your policy to set.
-`reason` and `findings` still say what the analysis found, so a ruling that
-confirms the analysis can be told from one that overturns it.
-
-### schema and min_schema
-
-Every answer names `schema`, the version of its shape: `2` today, and `1` for
-an answer that names none. From 2 on it rises only by adding a field or a
-value, so code written against an earlier schema still reads a later one.
-
-`min_schema` is the oldest shape you read. Pass it to either route and an
-answer held from before that shape is not served: we ask again, and the newer
-answer replaces the old one for everyone. Without it, whatever is held is
-served. A value that is not a whole number is rejected.
-
-| `schema` | |
+| `fires_at` | `severity` |
 | --- | --- |
-| `1` | The original shape. |
-| `2` | `fires_at` is the level; `label` and `findings` say why. A review is `label`, never a sentence in `reason`; outside evidence is an `intel/` finding. `own_fires_at` and `feed` are gone: `traits_at` dates rules the same way on every feed. |
+| `-1` | `benign` |
+| At or below the budget | `hostile` |
+| Above the budget, up to 100 times it (at least 500, at most 25000) | `suspicious` |
+| Higher | `benign` |
+
+At the default budget of 25, `hostile` is 0 to 25 and `suspicious` runs through
+2500. You can also apply your own policy to `fires_at` directly.
+
+### label
+
+A person's review outranks the measurement:
+
+| `label` | means | effect |
+| --- | --- | --- |
+| `good` | Cleared. | `fires_at` is `-1`, so `severity` is `benign`. |
+| `bad` | Confirmed malicious. | `fires_at` is `0`, so `severity` is `hostile`. |
+| `dual-use` | Legitimate, but capable of misuse. | `fires_at` stays as measured; `severity` is `dual-use` at every budget. Whether to accept it is your policy. |
+
+`reason` and `findings` still report what the analysis found, so you can tell a
+ruling that confirms the analysis from one that overturns it.
 
 ### findings
 
@@ -453,68 +355,73 @@ served. A value that is not a whole number is rejected.
 | --- | --- | --- |
 | `id` | string | Stable trait id, e.g. `objectives/execution/shell/bash`. |
 | `crit` | int | 3 notable, 4 suspicious, 5 hostile. |
-| `file` | string | Path inside the artifact; omitted when unavailable. |
-| `pkg` | string | The component it is about; omitted when unavailable. |
-| `desc` | string | One line; omitted when unavailable. |
-| `off` | int | Byte offset within `file`; omitted when unavailable. |
-| `line` | int | 1-based source line; omitted when unavailable. Text matches only. |
+| `file` | string | Path inside the artifact. |
+| `pkg` | string | The component the finding is about. |
+| `desc` | string | One line. |
+| `off` | int | Byte offset within `file`. |
+| `line` | int | 1-based source line. Text matches only. |
+| `url` | string | On a reference: the URL it points at, when that is not a package. |
+| `sha256` | string | On a reference: the bytes it resolved to. |
+| `fires_at` | int | On a reference: the level of those bytes. |
+| `feeds` | int | How many independent threat feeds call it hostile. `0` when they do but are not counted. |
 
-`id` and `crit` are the only fields always present. The rest are **omitted**
-when there is nothing to say — `file`, `desc`, `off` and `line` are all absent
-when the verdict came from the corpus rather than from a local index, because
-the corpus keeps the trait and its criticality and not the detail.
+Only `id` and `crit` are always present. Some verdicts carry no further detail.
 
-That follows the same sparse-field rule as the enclosing assessment object. A
-finding has no fixed set: how much is known about one depends on where it came
-from. Read optional fields with a presence check.
+A finding is reported on the file it was found in, not repeated on the archive
+that contains it.
 
-Only matches native to the file they are reported on appear. An archive repeats
-its members' findings on itself; those copies are dropped in favour of the
-member's own.
+### Verdicts from threat intelligence
 
-### Answers nobody measured
-
-Some artifacts have never been analyzed, and outside threat intelligence knows
-about them anyway. Rather than answer `unanalyzed` about a package several
-independent feeds call malware, we answer with what those feeds say — marked as
-what it is.
-
-Such an answer omits `engine_version` and `analyzed_at` alongside
-a real `status`. **`engine_version` is the field to branch on:** it is present
-whenever an engine of ours produced the verdict and absent whenever nothing
-did. A finding names the evidence:
+Some artifacts have never been analyzed but are known to outside threat
+intelligence. For those, Beamline answers with what the feeds say instead of
+`unanalyzed`:
 
 ```json
 {
   "status": "analyzed",
-  "purl": "npm/left-pad@1.3.0",
+  "purl": "pkg:npm/left-pad@1.3.0",
   "severity": "hostile",
   "fires_at": 10,
-  "reason": "Cited as malicious by 2 independent threat intelligence feeds.",
-  "findings": [{"id": "intel/feed/malicious", "crit": 5, "desc": "…"}]
+  "findings": [{"id": "intel/feed/malicious", "crit": 5, "feeds": 2}],
+  "schema": 3
 }
 ```
 
-Ids under `intel/` describe where a claim came from rather than what an
-artifact does, which is why they are namespaced apart from the analyzer's own
-taxonomy: `intel/feed/…` is a threat-feed citation, and `intel/reference/…`
-a hostile dependency, URL or file the artifact points at or holds, named in
-its `desc` ("Depends on pkg:npm/evil@1.0.0, which atomscan holds hostile.").
-With `label`, findings say why `fires_at` is what it is, so a hostile answer
-always names its reason. `fires_at` follows how much independent agreement there is: several
-unrelated operators reach a tighter level than one, and a feed that publishes
-adjudicated reports reaches a tighter one than a detector's prediction. Feeds
-that share a corpus count once — two mirrors of one advisory database are one
-opinion, not two.
+**Branch on `engine_version`** to tell the two apart: it is present exactly
+when an analysis produced the verdict.
 
-The same evidence annotates artifacts we *have* analyzed. There, `fires_at` is
-the tighter of the two: outside citations can only make an answer stricter,
-never more permissive, and `engine_version` is present because an engine did
-produce the verdict.
+Finding ids under `intel/` say where a claim came from, not what the artifact
+does:
 
-`POST /v1/analyze` never answers from a citation alone. An artifact nobody has
-analyzed is exactly what that route exists to change, so it runs the analysis
+- `intel/feed/…` is a threat-feed citation. `feeds` counts the feeds.
+- `intel/corpus/…` is an earlier Atomdrift conviction of the same artifact.
+- `intel/reference/…` is a hostile dependency, URL, or file the artifact points
+  at or holds. `desc` names it ("Depends on hostile pkg:npm/evil@1.0.0"), and
+  `pkg` or `url`, `sha256`, and `fires_at` identify it.
+
+More independent agreement gives a lower `fires_at`. Feeds that mirror one
+advisory database count once.
+
+The same evidence can tighten the verdict on an analyzed artifact. It never
+loosens one.
+
+`POST /v1/analyze` never answers from a citation alone. It runs the analysis
 and returns the measured answer.
+
+### schema and min_schema
+
+Every answer carries `schema`, the version of its shape: `3` today. An answer
+without one is `1`. From 2 on, the version rises only when a field or a value is added, so
+code written against an earlier schema still reads a later one.
+
+`min_schema` is the oldest shape you accept. Pass it to either route, and an
+older stored answer is not served; Beamline fetches a current one instead.
+
+| `schema` | |
+| --- | --- |
+| `1` | The original shape. |
+| `2` | `fires_at` is the level; `label` and `findings` say why. A review is `label`, never a sentence in `reason`; outside evidence is an `intel/` finding. `own_fires_at` and `feed` are gone. |
+| `3` | A finding says where the evidence is. A reference names what it points at (`pkg` or `url`, with `sha256` and `fires_at`), and a citation counts its `feeds`. `reason` is only the analysis's own sentence. |
 
 ## Errors
 
@@ -527,164 +434,69 @@ and returns the measured answer.
 }
 ```
 
-`code` is stable and safe to branch on. `message` is for people and may be
-reworded.
+`code` is stable; branch on it. `message` is for people and may be reworded.
 
 | code | status | |
 | --- | --- | --- |
-| `missing_package` | 400 | Neither `purl`, `url`, nor `sha256`. |
-| `multiple_locators` | 409 | More than one kind of `purl`, `url`, and `sha256` was supplied. |
-| `invalid_url` | 400 | Not an absolute `http` or `https` URL, or one carrying credentials. |
-| `url_with_body` | 400 | An exact URL cannot be combined with uploaded bytes. |
-| `invalid_follow_policy` | 400 | Unknown, empty, or contradictory `follow` selection. |
+| `missing_package` | 400 | No `purl`, `url`, or `sha256`. |
+| `multiple_locators` | 409 | More than one of `purl`, `url`, and `sha256`. |
 | `invalid_purl` | 400 | Not a package URL. |
+| `invalid_url` | 400 | Not an absolute `http` or `https` URL, or one carrying credentials. |
 | `invalid_sha256` | 400 | Not 64 hexadecimal characters. |
-| `missing_sha256` | 400 | `refresh=1` was supplied without a SHA-256 locator. |
-| `refresh_required` | 400 | A SHA-256 analyze request must include `refresh=1`. |
-| `too_many_packages` | 413 | Over 50 in one URL. Use several requests. |
+| `invalid_follow_policy` | 400 | Unknown, empty, or contradictory `follow` selection. |
+| `invalid_false_positive_budget` | 400 | Not a whole number from 0 to 3000. |
+| `invalid_min_schema` | 400 | Not a whole number. |
+| `too_many_packages` | 413 | Over 50 in one request. Use several requests. |
+| `url_with_body` | 400 | An exact URL cannot be combined with uploaded bytes. |
 | `empty_artifact` | 400 | The uploaded body had no bytes. |
 | `artifact_too_large` | 413 | Over the 16 MiB upload cap; use `purl`. |
 | `invalid_body` | 400 | The body could not be read. |
-
-Beamline's own refusals, such as an unknown route, answer an error object
-without a package-level assessment.
+| `refresh_required` | 400 | A SHA-256 analyze request must include `refresh=1`. |
+| `missing_sha256` | 400 | `refresh=1` without `sha256`. |
+| `quota_exceeded` | 429 | The daily quota is spent. Wait out `Retry-After`. |
+| `purge_failed` | 502 | A flush did not reach every location. Retry. |
 
 | status | |
 | --- | --- |
 | 200 | An assessment, or a list of them. Includes `unanalyzed` and `unavailable`. |
 | 400 | Your request. See `code`. |
-| 401 | Bad or missing bearer token: on any route when `BEAMLINE_TOKEN` is configured, and on `/v1/flush`, `/_/routes`, or with `X-Beamline-Pin` always. |
+| 401 | Bad or missing bearer token. |
 | 404 | No such route. |
 | 405 | Right route, wrong method. `Allow` names the one that works. |
-| 413 | Too many packages. |
-| 429 | `quota_exceeded`: your daily quota is spent. Wait out `Retry-After`. Otherwise at capacity: retry; it is jittered on our side. |
+| 409 | More than one kind of key. |
+| 413 | Too many packages, or an upload over the cap. |
+| 429 | `quota_exceeded`: your daily quota is spent. Wait out `Retry-After`. |
+| 502 | `purge_failed`: retry the flush. |
 
-There is no `503` for a package we could not reach a worker for. That is a
-`200` carrying `unavailable`.
+A package that could not be assessed is a `200` carrying `unavailable`, never a
+`503`.
 
 ## Headers
 
 | header | |
 | --- | --- |
-| `X-Request-Id` | Send your own to correlate with our logs. |
-| `Atomdrift-Origin` | Request. Who an analysis is on behalf of: a short name, `[a-z0-9-]`, at most 32 characters. Recorded with every artifact the analysis files in the corpus. Optional: without it, the product token of your `User-Agent` is used, and a browser is `website`. |
-| `X-Beamline-Source` | `cache`, `kv`, `scan:index`, `scan:cached`, `scan:bloom`, `scan:replica`, `scan:primary`, `scan:analysis`, `none`. Operators only. |
-| `X-Cache-Layer` | How deep the answer came from, `0`–`6`. Absent when nothing answered. Operators only. |
-| `X-Beamline-Worker` | Which worker answered; a batch split across the fleet lists each, comma-separated. For operators. |
-| `X-Beamline-Follow` | The `follow` policy that actually answered, when a wider stored policy served a narrower question. Absent on an exact match. |
-| `Cache-Control` | See below. |
-| `Content-Type` | `application/json`; `x-ndjson` from `/v1/analyze`. |
-
-`scan:index` means the scan server answered from a verdict it already held and
-`scan:cached` from an analysis it had already run — neither spent a slot.
-`scan:bloom` means it answered from Bloom-derived knowledge, and
-`scan:replica` / `scan:primary` mean it reached Hopper. `scan:analysis` means no
-layer held the answer and a worker produced it. `cache` and `kv` identify
-Beamline's own edge layers, and `none` means no backend produced an answer.
-
-`scan:index` and `scan:analysis` were one value until they were separated. They
-are the two ends of the same route — a held verdict and a fresh run — and while
-they shared a name every miss was counted as a hit.
-
-`X-Cache-Layer` numbers those on one scale, deepest last, so it can be averaged:
-
-| layer | | source |
-| --- | --- | --- |
-| `0` | Workers Cache | `cache` |
-| `1` | Workers KV | `kv` |
-| `2` | the worker | `scan:index`, `scan:cached` |
-| `3` | Bloom | `scan:bloom` |
-| `4` | Hopper replica | `scan:replica` |
-| `5` | Hopper primary | `scan:primary` |
-| `6` | uncached work | `scan:analysis` |
-
-Work is numbered rather than left off the scale, because an average is only a
-cost proxy if the most expensive outcome is also the largest number. `none` is
-not a depth and carries no header: it is a failure to reach any layer, and
-counting it as one would pull the average toward cheap exactly when the fleet
-is unreachable.
+| `X-Request-Id` | Request. Send your own so a request can be found in Beamline's logs; quote it when you ask for support. |
+| `Atomdrift-Origin` | Request. Names your integration: `[a-z0-9-]`, at most 32 characters. Optional. The default is the product token of your `User-Agent`, or `website` for a browser. |
+| `X-Beamline-Follow` | Response. The `follow` policy that answered, when it is wider than the one you asked for. |
+| `Cache-Control` | Response. How long you may reuse the answer; see [Caching](#caching). |
+| `Content-Type` | Response. `application/json`; `application/x-ndjson` from `/v1/analyze`. |
 
 ## Caching
 
-A verdict is immutable for the engine that produced it and is cached for
-three days (`VERDICT_MAX_AGE`) — except under a `url`, where it is cached for
-thirty minutes. A URL names whatever its server sends today, so its answer is
-only as good as the bytes it last served. Bind your decision to the bytes you
-deliver: compare the response's `sha256` with their digest. Not knowing is cached for a minute — it stops being true the moment
-anything analyzes the artifact. `unavailable` is never cached; it describes this
-moment's reachability.
+`Cache-Control` says how long you may reuse an answer:
 
-The cached document contains the measured `fires_at` value. Callers on different
-budgets share one cached assessment; Beamline derives the returned `severity`
-for each caller's budget, while callers may use `fires_at` for their own final
-action policy.
+| answer | reuse for |
+| --- | --- |
+| Verdict | 3 days |
+| Verdict under a `url` | 30 minutes |
+| `unanalyzed` | 1 minute |
+| `unavailable` | never |
 
-The Cache API is L0. When configured, Workers KV is L1: it stores the same small
-document behind a hashed key and repopulates L0 on a hit. Every KV write carries
-an expiry — 90 days for a verdict, thirty minutes under a `url`, a minute for
-`unanalyzed` — measured from the write, and a read does not refresh it. A verdict is therefore at most 90 days
-old before the next caller pays for a fresh one; `KV_MAX_AGE` moves that
-horizon.
-
-The scope is `private` on an authenticated deployment — a verdict is knowledge
-about your artifact, not public data.
-
-A status produced by `/v1/analyze` populates the lookup cache for that
-artifact. URL, PURL, and SHA-256 spellings are stored as aliases of one
-question, and `/v1/analyze` reads those same aliases before it dispatches.
-Names alias; policies do not — an answer that followed nothing is filed under
-every name for the artifact at `follow=none`, and never over the answer to a
-question nobody ran an analysis for.
-
-Asking the expensive way twice therefore costs one analysis, not two: the
-second call returns the stored verdict as a single NDJSON line carrying
-`X-Beamline-Source: cache`, with no progress frames, because there was no run to
-report progress about.
-
-Three things never answer from the cache:
-
-- an **upload**, which is a request to analyze *those bytes*. A PURL sent
-  alongside one names provenance, not the artifact in hand.
-- a cached `unanalyzed` or `unavailable`. Neither is an analysis: the first says
-  nobody has analyzed the package, which is what you are asking us to change,
-  and the second says we could not find out.
-- a request carrying `X-Beamline-Pin`, which exists to time a specific
-  backend.
-- a request carrying `refresh=1`; it reaches Scan and then repopulates the
-  ordinary cache key with the terminal assessment.
-
-A `follow` policy is not on that list: it is part of the cache key rather than
-a reason to skip it. Two policies can reach opposite verdicts about one
-artifact and both be right — bytes that are clean, an install script that is
-not — so each is stored under the question it answers.
-
-The policies are ordered, though, and a stored answer is served for any
-question it contains — the fullest one we hold, not the closest match. Read `follow` as a set of reference kinds: `none` is the
-empty set, `all` is every kind, and an answer produced under one policy
-answers another exactly when its set contains the other's. So an `all` answer
-serves every question, a `none` question is served by any answer at all, and
-`dependencies` and `references` — neither of which contains the other — serve
-only themselves and `none`. `ci-actions` implies `dependencies`, so it serves
-that too.
-
-The answer you get is the one that was measured, not a narrowed copy of it. Ask
-`follow=none` about an artifact whose dependency is hostile, and if we hold an
-`all` verdict you are told hostile — `findings[].pkg` names the component
-responsible. The alternative is re-running an analysis to be told something we
-already know. The reverse never happens: a narrow answer is never served for a
-wider question, because it did not look where that question points.
-
-`follow` is a spend control rather than a narrowing of the question. It caps
-what an analysis may walk; it does not ask to be told less about an artifact
-somebody has already paid to walk further. So when several stored answers all
-answer your question, the one that walked furthest wins, and you are not
-charged for the difference.
-
-Engine version outranks width. A verdict is kept for up to 90 days and
-detections ship several times a day, so between two stored answers the newer
-engine is served even when an older one looked wider — otherwise a stale `all`
-entry would outrank a verdict produced minutes ago. Width decides only among
-answers from the same engine.
-
-`X-Beamline-Follow` names the policy that answered whenever it is not the one
-you asked for. Its absence means you got an exact match.
+- Beamline may serve a stored verdict for up to 90 days. `analyzed_at` and
+  `engine_version` say how current it is. When stored verdicts compete, the
+  newest engine wins.
+- A URL's answer is only as good as the bytes it last served. Compare the
+  response's `sha256` with the digest of the bytes you deliver.
+- `/v1/analyze` answers from the same cache as `/v1/lookup`, so asking twice
+  costs one analysis. Uploads and `refresh=1` requests skip the cache.
+- On a deployment that requires tokens, responses are `Cache-Control: private`.
