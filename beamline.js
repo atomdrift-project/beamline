@@ -315,11 +315,27 @@ export async function handle(request, env, ctx) {
   // Who is calling, resolved once. Two things need it and they must not be
   // able to disagree: dispatch decides what this caller may read, and
   // recordRequest files the datapoint under the org that read it.
-  const caller = await identify(request, env);
+  //
+  // Started now and awaited only where an answer depends on it. A customer
+  // token is a KV read, and a cold one costs more than the cached lookup it
+  // would sit in front of; on an open deployment nothing about answering a
+  // lookup depends on who asked, so the read overlaps the work instead.
+  const caller = identify(request, env);
   const response = await dispatch(request, env, ctx, caller);
-  recordRequest(env, request, response, Date.now() - started, caller);
+  const ms = Date.now() - started;
+  // Usually settled by now, and then filed inline. Only a token read still in
+  // flight is left to finish after the response, so a lookup never waits on it.
+  const who = await Promise.race([caller, UNSETTLED]);
+  if (who !== UNSETTLED_VALUE) recordRequest(env, request, response, ms, who);
+  else if (typeof ctx?.waitUntil === "function") ctx.waitUntil(caller.then((c) => recordRequest(env, request, response, ms, c)));
+  else recordRequest(env, request, response, ms, await caller);
   return response;
 }
+
+// Raced against a promise to learn whether it has already settled: an
+// already-fulfilled promise listed first wins the race, a pending one loses.
+const UNSETTLED_VALUE = Symbol("unsettled");
+const UNSETTLED = Promise.resolve(UNSETTLED_VALUE);
 
 // A bearer token, resolved to whoever it belongs to.
 //
@@ -529,9 +545,83 @@ async function enforceQuota(request, env, caller, rid) {
   // The address stays out of the log, as it does everywhere else; the org is
   // who to call.
   logLine("quota_exceeded", { rid, quota: label, limit, oid: caller?.org?.oid });
-  const res = v1Error(429, "quota_exceeded", message);
-  res.headers.set("retry-after", String(Math.max(1, Math.ceil((verdict.reset - Date.now()) / 1000))));
+  return { message, reset: Number(verdict.reset) || Date.now() + QUOTA_DAY_MS };
+}
+
+/**
+ * @param {{message: string, reset: number}} refused
+ * @returns {Response}
+ */
+function quotaResponse(refused) {
+  const res = v1Error(429, "quota_exceeded", refused.message);
+  res.headers.set("retry-after", String(Math.max(1, Math.ceil((refused.reset - Date.now()) / 1000))));
   return res;
+}
+
+// Subjects the quota object has refused, until their reset, by quotaKey. Per
+// isolate: a subject over its quota is refused here on its next request
+// without the object being asked again.
+/** @type {Map<string, {message: string, reset: number}>} */
+const quotaRefusals = new Map();
+// Only a subject past its whole daily quota gets an entry, so this is reached
+// by nobody but an abuser with many addresses; it bounds the isolate's memory.
+const QUOTA_REFUSALS_MAX = 10_000;
+
+// Whether this request is within its quota, without making it wait to find out.
+//
+// The object is one round trip to wherever it lives and a storage write inside
+// it, measured at 28ms on a lookup the edge cache answers in 4. So where the
+// runtime lets work outlive the response, the request is answered first and
+// counted after, and a refusal is remembered for the subject's next request.
+// A subject can overshoot by a request per isolate that has not yet heard the
+// object refuse it: the limiter already fails open when the object is slow,
+// and a daily quota is not a lock. Without waitUntil the object is asked
+// inline, as it always was.
+/**
+ * @param {Request} request
+ * @param {Record<string, unknown>} env
+ * @param {{waitUntil?: (p: Promise<unknown>) => void}} ctx
+ * @param {Promise<Caller>} caller
+ * @param {string} rid
+ * @returns {Promise<Response|null>} a refusal, or null to serve
+ */
+async function admitQuota(request, env, ctx, caller, rid) {
+  if (!env.QUOTA) return null;
+  const count = async () => enforceQuota(request, env, await caller, rid);
+  if (typeof ctx.waitUntil !== "function") {
+    const refused = await count();
+    return refused ? quotaResponse(refused) : null;
+  }
+  const key = await quotaKey(request);
+  const held = key ? quotaRefusals.get(key) : null;
+  if (held && held.reset > Date.now()) return quotaResponse(held);
+  if (held) quotaRefusals.delete(key);
+  ctx.waitUntil(
+    count().then((refused) => {
+      if (!refused || !key) return;
+      if (quotaRefusals.size >= QUOTA_REFUSALS_MAX) {
+        const now = Date.now();
+        for (const [k, v] of quotaRefusals) if (v.reset <= now) quotaRefusals.delete(k);
+        if (quotaRefusals.size >= QUOTA_REFUSALS_MAX) quotaRefusals.delete(quotaRefusals.keys().next().value);
+      }
+      quotaRefusals.set(key, refused);
+    }),
+  );
+  return null;
+}
+
+// Who a remembered refusal belongs to, without waiting for the token's KV
+// read: the token's fingerprint, or the address an anonymous caller is
+// counted by. A token is never the key itself, so the map holds no secret.
+/**
+ * @param {Request} request
+ * @returns {Promise<string|null>}
+ */
+async function quotaKey(request) {
+  const bearer = /^Bearer\s+(\S+)/i.exec((request.headers.get("authorization") || "").trim());
+  if (bearer) return `tid:${await fingerprint(bearer[1])}`;
+  const address = addressSubject(request.headers.get("cf-connecting-ip") || "");
+  return address ? `ip:${address}` : null;
 }
 
 // The address an anonymous quota is counted against. IPv4 is the address
@@ -565,6 +655,10 @@ export class Quota {
   /** @param {{storage: DurableObjectStorage}} state */
   constructor(state) {
     this.storage = state.storage;
+    // The day's row, read once per instance and kept: the object is the only
+    // writer, so memory is the truth while it lives and storage is what the
+    // next instance starts from.
+    this.row = null;
   }
 
   /**
@@ -575,11 +669,15 @@ export class Quota {
     const limit = Number(new URL(request.url).searchParams.get("limit"));
     const day = Math.floor(Date.now() / QUOTA_DAY_MS);
     const reset = (day + 1) * QUOTA_DAY_MS;
-    const row = await this.storage.get("day");
-    const used = row?.day === day ? row.count : 0;
+    this.row ??= (await this.storage.get("day")) ?? null;
+    const used = this.row?.day === day ? this.row.count : 0;
     // A refused request is not counted: the quota is what was served.
     if (used >= limit) return Response.json({ allowed: false, reset });
-    await this.storage.put("day", { day, count: used + 1 });
+    this.row = { day, count: used + 1 };
+    // Unconfirmed: the answer is not held until the write is durable. Losing
+    // the last few counts to a crash costs a subject a few free requests; a
+    // confirmed write cost every request a replicated round trip.
+    await this.storage.put("day", this.row, { allowUnconfirmed: true });
     if (used === 0) await this.storage.setAlarm(reset);
     return Response.json({ allowed: true, reset });
   }
@@ -588,7 +686,10 @@ export class Quota {
   // another key, whose alarm is the only one it will ever get.
   async alarm() {
     const row = await this.storage.get("day");
-    if (!row || row.day < Math.floor(Date.now() / QUOTA_DAY_MS)) await this.storage.deleteAll();
+    if (!row || row.day < Math.floor(Date.now() / QUOTA_DAY_MS)) {
+      await this.storage.deleteAll();
+      this.row = null;
+    }
   }
 }
 
@@ -747,6 +848,13 @@ function ecosystemOf(url) {
  * @param {Caller} caller
  * @returns {Promise<Response>}
  */
+/**
+ * @param {Request} request
+ * @param {Record<string, unknown>} env
+ * @param {{waitUntil?: (p: Promise<unknown>) => void, signal?: AbortSignal}} host
+ * @param {Promise<Caller>} caller - resolves once; awaited only where needed
+ * @returns {Promise<Response>}
+ */
 async function dispatch(request, env, host, caller) {
   // One id for the whole request, logged on every line and sent to scan, so a
   // slow lookup can be followed across both services. A caller
@@ -764,8 +872,9 @@ async function dispatch(request, env, host, caller) {
     rid,
     // The customer this request belongs to, or null for an anonymous caller on
     // an open deployment and for our own operational tokens. Read by the
-    // telemetry writes deep in the analyze path.
-    org: caller?.org || null,
+    // telemetry writes deep in the analyze path, and filled in before any
+    // route but the lookup runs (see below).
+    org: null,
     // X-Beamline-Pin: <host> forces dispatch to one worker and bypasses the
     // cache, so an experiment can time a specific backend on a specific sample.
     // It only restricts a choice beamline was already free to make, but it does
@@ -822,15 +931,23 @@ async function dispatch(request, env, host, caller) {
   // that is for a caller nobody can name. Refused before the quota, so a flood
   // of them costs a header check and not a Durable Object round trip.
   const operational = url.pathname === "/v1/flush" || url.pathname === "/_/routes" || ctx.pin !== null;
-  if (!caller?.known && (operational || tokenList(env.BEAMLINE_TOKEN).length)) {
-    logLine("unauthorized", { rid, path: url.pathname, operational, token: Boolean(caller?.token) });
-    return v1Error(401, "unauthorized", "Send your API key as `Authorization: Bearer <key>`.");
+  if (operational || tokenList(env.BEAMLINE_TOKEN).length) {
+    const who = await caller;
+    if (!who?.known) {
+      logLine("unauthorized", { rid, path: url.pathname, operational, token: Boolean(who?.token) });
+      return v1Error(401, "unauthorized", "Send your API key as `Authorization: Bearer <key>`.");
+    }
   }
 
   // After the gate, so a refused token is told it is refused rather than that
   // it is over a quota it never had.
-  const over = await enforceQuota(request, env, caller, rid);
+  const over = await admitQuota(request, env, ctx, caller, rid);
   if (over) return over;
+
+  // Every route but the lookup is seconds long or operational, and files
+  // telemetry under the org as it goes; the lookup files only through
+  // recordRequest, which waits for the caller itself.
+  if (url.pathname !== "/v1/lookup") ctx.org = (await caller)?.org || null;
 
   // Named after the token gate, because a pin spends a scan slot on demand.
   // Reported here rather than as an outage further down: an unservable pin is
@@ -3324,6 +3441,10 @@ function annotatedV1Stream(stream, budget, meta, onDecision = null, resume = nul
   // A read that outlived its stall timer. Kept, not dropped: when the stream
   // is read on rather than handed over, the frame it delivers still counts.
   let inflight = null;
+  // The read pull() is parked on. A caller who hangs up mid-read leaves it to
+  // the orphan drain, which must consume that result: it is the worker's next
+  // frame, and a second read issued beside it would see only the one after.
+  let pulling = null;
   const queued = [];
   // `floor` keeps elapsed times monotonic across a handover: a replacement
   // worker counts from its own zero, and the caller must never watch the run
@@ -3550,9 +3671,11 @@ function annotatedV1Stream(stream, budget, meta, onDecision = null, resume = nul
   const drainToDecision = async () => {
     abandoned = true;
     const deadline = Date.now() + (orphan?.budgetMs || ORPHAN_BUDGET_MS);
+    let parked = pulling;
     try {
       while ((!decisionSeen || (body && !filed)) && Date.now() < deadline) {
-        const result = await readChunk();
+        const result = await (parked ?? readChunk());
+        parked = null;
         if (result.done) {
           // Same trailing-line flush the read loop does: the decision is
           // routinely the last line and routinely arrives without a newline.
@@ -3597,8 +3720,11 @@ function annotatedV1Stream(stream, budget, meta, onDecision = null, resume = nul
         }
         let result;
         try {
-          result = await readChunk();
+          pulling = readChunk();
+          result = await pulling;
+          pulling = null;
         } catch (err) {
+          pulling = null;
           // The caller hung up: cancel() settles the read we were parked on, and
           // there is no longer anyone to hand over to.
           if (finished) return;
@@ -5750,6 +5876,7 @@ export const _test = {
   originOf,
   reset() {
     scanBreakers.clear();
+    quotaRefusals.clear();
     getCache.memory = null;
     logLine.mute = false;
   },

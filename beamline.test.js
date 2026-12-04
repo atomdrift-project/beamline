@@ -1814,6 +1814,54 @@ test("v1 analyze: progress reaches the caller, not just the decision", async () 
 // The analysis itself may run for minutes. It belongs to the response stream,
 // which keeps the invocation alive while the caller is connected; waitUntil's
 // short post-response budget is reserved for filing the completed decision.
+test("v1 analyze: a caller who hangs up mid-read still leaves the verdict cached", async () => {
+  // The same departure as above, but with a read outstanding: the runtime
+  // pulls ahead, so a caller usually leaves while beamline is parked on the
+  // worker's next frame. That frame is the decision, and must be filed.
+  const purl = "pkg:npm/parked@1.0.0";
+  let release = () => {};
+  const decided = new Promise((resolve) => {
+    release = resolve;
+  });
+  const scan = await mockBackend({
+    analyzeStream: () =>
+      (async function* stream() {
+        yield `{"state":"analyzing","purl":"${purl}","elapsed_ms":10,"phase":"unpack"}`;
+        await decided;
+        yield `{"decision":"allow","fires_at":-1,"purl":"${purl}","engine_version":"test"}`;
+      })(),
+  });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url });
+  const hungUp = waitCtx();
+  try {
+    const res = await handle(
+      new Request(`http://beamline/v1/analyze?purl=${encodeURIComponent(purl)}`, { method: "POST" }),
+      env,
+      hungUp.ctx,
+    );
+    const reader = res.body.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /"state":"analyzing"/);
+    const parked = reader.read();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await reader.cancel();
+    await parked;
+    release();
+    await hungUp.flush();
+
+    const before = scan.hits.analyze;
+    const next = await handle(
+      new Request(`http://beamline/v1/analyze?purl=${encodeURIComponent(purl)}`, { method: "POST" }),
+      env,
+      waitCtx().ctx,
+    );
+    assert.equal(JSON.parse((await next.text()).trim()).status, "analyzed");
+    assert.equal(scan.hits.analyze, before, "the frame the parked read took was dropped; the next caller paid again");
+  } finally {
+    release();
+    await scan.close();
+  }
+});
+
 test("v1 analyze: waitUntil starts only after the terminal decision", async () => {
   let releaseDecision;
   const held = new Promise((resolve) => { releaseDecision = resolve; });
@@ -6390,6 +6438,135 @@ test("quota: a limiter that fails or stalls serves the request", { timeout: 5000
     const res = await handle(quotaRequest({ "cf-connecting-ip": "203.0.113.9" }), env, {});
     assert.equal(res.status, 404, String(answer));
     assert.ok(Date.now() - started < 2_000, "a stalled limiter held the request");
+  }
+});
+
+test("quota: a caller is served first and counted after, and a refusal is remembered", async () => {
+  const QUOTA = quotaNS(refuseAll);
+  const env = { ...testEnv("http://unused"), QUOTA };
+  const ip = { "cf-connecting-ip": "203.0.113.9" };
+  const first = waitCtx();
+  assert.equal((await handle(quotaRequest(ip), env, first.ctx)).status, 404, "the request waited on the count");
+  await first.flush();
+  assert.equal(QUOTA.asked.length, 1);
+
+  const second = waitCtx();
+  const res = await handle(quotaRequest(ip), env, second.ctx);
+  assert.equal(res.status, 429);
+  const retry = Number(res.headers.get("retry-after"));
+  assert.ok(retry >= 89 && retry <= 90, `retry-after ${retry}`);
+  await second.flush();
+  assert.equal(QUOTA.asked.length, 1, "a remembered refusal asked the object again");
+
+  // Another address is its own subject.
+  assert.equal((await handle(quotaRequest({ "cf-connecting-ip": "203.0.113.10" }), env, waitCtx().ctx)).status, 404);
+});
+
+test("quota: a remembered refusal ends at its reset", async () => {
+  let reset = Date.now() + 30;
+  const QUOTA = quotaNS(() => ({ allowed: false, reset }));
+  const env = { ...testEnv("http://unused"), QUOTA };
+  const ip = { "cf-connecting-ip": "203.0.113.9" };
+  const first = waitCtx();
+  await handle(quotaRequest(ip), env, first.ctx);
+  await first.flush();
+  assert.equal((await handle(quotaRequest(ip), env, waitCtx().ctx)).status, 429);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  reset = Date.now() + 60_000;
+  const after = waitCtx();
+  assert.equal((await handle(quotaRequest(ip), env, after.ctx)).status, 404, "refused past its reset");
+  await after.flush();
+  assert.equal(QUOTA.asked.length, 2);
+});
+
+test("quota: a customer's refusal is remembered per token, not per address", async () => {
+  const other = "i13_cobalt60_abcdefghijklmnopqrstuvwxyz";
+  const QUOTA = quotaNS((name) => (name === "org:org1" ? refuseAll() : { allowed: true, reset: Date.now() + 60_000 }));
+  const env = {
+    ...testEnv("http://unused"),
+    TOKENS_KV: tokenKV({
+      [`tok:${CUSTOMER}`]: JSON.stringify({ oid: "org1", tier: "free" }),
+      [`tok:${other}`]: JSON.stringify({ oid: "org2", tier: "free" }),
+    }),
+    QUOTA,
+  };
+  const ip = "203.0.113.9";
+  const as = (token) => quotaRequest({ authorization: `Bearer ${token}`, "cf-connecting-ip": ip });
+  const first = waitCtx();
+  assert.equal((await handle(as(CUSTOMER), env, first.ctx)).status, 404);
+  await first.flush();
+  assert.equal((await handle(as(CUSTOMER), env, waitCtx().ctx)).status, 429);
+  assert.equal((await handle(as(other), env, waitCtx().ctx)).status, 404, "another org at the same address was refused");
+  assert.equal((await handle(quotaRequest({ "cf-connecting-ip": ip }), env, waitCtx().ctx)).status, 404);
+});
+
+test("quota: the object counts in memory and does not hold its answer for durability", async () => {
+  const storage = quotaStorage();
+  const reads = { n: 0 };
+  const get = storage.get.bind(storage);
+  storage.get = async (key) => {
+    reads.n++;
+    return get(key);
+  };
+  const opts = [];
+  const put = storage.put.bind(storage);
+  storage.put = async (key, value, o) => {
+    opts.push(o);
+    return put(key, value);
+  };
+  const quota = new Quota({ storage });
+  for (let i = 0; i < 5; i++) assert.equal((await takeQuota(quota, 10)).allowed, true);
+  assert.equal(reads.n, 1, "storage was read on every request");
+  assert.equal(storage.rows.get("day").count, 5, "storage fell behind memory");
+  assert.ok(opts.every((o) => o?.allowUnconfirmed === true), "a write held the answer");
+  // A new instance starts from what storage holds.
+  const again = new Quota({ storage });
+  await takeQuota(again, 10);
+  assert.equal(storage.rows.get("day").count, 6);
+});
+
+test("a lookup does not wait for its token to be read, and is still filed under the org", async () => {
+  const purl = "pkg:npm/unwaited@1.0.0";
+  const points = [];
+  let release = () => {};
+  const read = new Promise((resolve) => {
+    release = resolve;
+  });
+  const kv = {
+    async get(key) {
+      await read;
+      return key === `tok:${CUSTOMER}` ? JSON.stringify({ oid: "org1", tier: "free" }) : null;
+    },
+  };
+  const scan = await mockBackend({
+    v1: () => ({ decision: "allow", purl, sha256: HELLO_SHA, fires_at: -1, findings: [], engine_version: "test", analyzed_at: "2026-08-01T00:00:00Z" }),
+  });
+  const env = {
+    ...testEnv(DEAD, { SCAN_URL: scan.url }),
+    TOKENS_KV: kv,
+    QUOTA: quotaNS(),
+    BEAMLINE_AE: { writeDataPoint: (p) => points.push(p) },
+  };
+  const ctx = waitCtx();
+  try {
+    const res = await handle(
+      new Request(`http://beamline/v1/lookup?purl=${encodeURIComponent(purl)}`, {
+        headers: { authorization: `Bearer ${CUSTOMER}`, "cf-connecting-ip": "203.0.113.9" },
+      }),
+      env,
+      ctx.ctx,
+    );
+    assert.equal(res.status, 200, "the lookup waited on the token read");
+    assert.equal((await res.json()).status, "analyzed");
+    assert.equal(points.length, 0, "filed before anyone knew whose request it was");
+    release();
+    await ctx.flush();
+    assert.equal(points.length, 1);
+    assert.deepEqual(points[0].indexes, ["org1"], "the lookup was not filed under its org");
+    assert.deepEqual(env.QUOTA.asked, [{ name: "org:org1", limit: _test.TIER_QUOTAS.free.limit }]);
+  } finally {
+    release();
+    await scan.close();
   }
 });
 

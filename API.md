@@ -50,8 +50,9 @@ counted.
 | Zero-Day Enhanced | 100,000 |
 | Zero-Day Critical | 1,000,000 |
 
-Over quota, every request is a `429` with code `quota_exceeded` and a
-`Retry-After` giving the seconds until UTC midnight. Get a larger quota at
+Over quota, requests are a `429` with code `quota_exceeded` and a
+`Retry-After` giving the seconds until UTC midnight. A request is counted just
+after it is answered, so the first few past the limit may still be served. Get a larger quota at
 https://console.atomdrift.com/. For more than Zero-Day Critical, write to
 support@isotope13.io.
 
