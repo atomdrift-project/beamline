@@ -409,7 +409,7 @@ const CUSTOMER_TOKEN_RE = /^i13_[a-z]+[0-9]*_[0-9a-z]{26}$/;
 // cutoff is the same date again, kept here so an expiration left off the row
 // cannot keep one alive. Past it nothing is looked up and this can go.
 const LEGACY_TOKEN_RE = /^x-[a-z0-9]+(?:-[a-z0-9]+)+$/;
-const LEGACY_TOKENS_UNTIL = Date.UTC(2026, 11, 1);
+const LEGACY_TOKENS_UNTIL = Date.UTC(2026, 11, 16);
 
 // Which of an org's tokens made a request, without the token: the first 64
 // bits of its SHA-256, in hex. Dash computes the same thing for each token it

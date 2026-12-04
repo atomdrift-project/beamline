@@ -6302,13 +6302,13 @@ test("a legacy token is a customer until its cutoff, and nobody after it", async
   const env = { ...testEnv("http://unused"), TOKENS_KV: kv, QUOTA };
   const request = () => quotaRequest({ authorization: `Bearer ${legacy}`, "cf-connecting-ip": "203.0.113.9" });
 
-  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 10, 30, 23, 59) });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 15, 23, 59) });
   await handle(request(), env, {});
   assert.deepEqual(QUOTA.asked.at(-1), { name: "org:legacyorg", limit: _test.TIER_QUOTAS.free.limit });
 
   // Whatever the namespace still holds: an expiration left off the row must
   // not keep the token alive.
-  t.mock.timers.setTime(Date.UTC(2026, 11, 1));
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16));
   const reads = kv.reads;
   await handle(request(), env, {});
   assert.equal(kv.reads, reads, "a legacy token was looked up past its cutoff");

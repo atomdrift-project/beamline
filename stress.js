@@ -764,7 +764,11 @@ function printReport(rows, summary, feedErrors) {
   if (summary.bugs.length) {
     process.stdout.write("bugs\n");
     for (const r of summary.bugs) {
-      process.stdout.write(`  ${r.status} ${r.error || ""}  ${r.purl}${r.issues && r.issues.length ? `  [${r.issues.join("; ")}]` : ""}\n`);
+      // Who said it. A malformed decision is one worker's build, and without
+      // the host a list of them reads as a fault in the checker. A cache hit
+      // names no worker, so the source is what explains the gap.
+      const from = [r.source, r.worker].filter(Boolean).join(" ") || "-";
+      process.stdout.write(`  ${r.status} ${r.error || ""}  ${r.purl}  ${from}${r.issues && r.issues.length ? `  [${r.issues.join("; ")}]` : ""}\n`);
     }
   }
   if (feedErrors.length) process.stdout.write(`feed errors: ${feedErrors.length}\n`);
