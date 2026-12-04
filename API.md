@@ -175,7 +175,10 @@ $ curl -sN -X POST --data-binary @suspect.tgz \
     'https://api.atomdrift.org/v1/analyze'
 ```
 
-- Uploads are capped at 16 MiB. Name anything larger by `purl`.
+- Uploads are capped at 100 MiB. Name anything larger by `purl`.
+- An upload over 16 MiB must declare its `Content-Length`, as `curl
+  --data-binary @file` does; one sent chunked without a length is refused.
+  If such an upload is answered `unavailable`, send it again.
 - `?purl=` may accompany the bytes. It records where they came from and is
   echoed in each finding's `pkg`; the verdict is still about the bytes.
 - Two callers uploading the same bytes share one analysis.
@@ -449,7 +452,7 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `too_many_packages` | 413 | Over 50 in one request. Use several requests. |
 | `url_with_body` | 400 | An exact URL cannot be combined with uploaded bytes. |
 | `empty_artifact` | 400 | The uploaded body had no bytes. |
-| `artifact_too_large` | 413 | Over the 16 MiB upload cap; use `purl`. |
+| `artifact_too_large` | 413 | Over the 100 MiB upload cap, or over 16 MiB without a `Content-Length`. |
 | `invalid_body` | 400 | The body could not be read. |
 | `refresh_required` | 400 | A SHA-256 analyze request must include `refresh=1`. |
 | `missing_sha256` | 400 | `refresh=1` without `sha256`. |

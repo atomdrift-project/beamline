@@ -104,7 +104,7 @@ function docsContent(authRequired, origin, auth) {
           <div class="file-picker"><label for="sample-file">Choose a local sample</label><input id="sample-file" type="file"></div></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
-        <p>Archives, binaries and source, up to 16 MiB.</p>
+        <p>Archives, binaries and source, up to 100 MiB.</p>
         <p>Add <code>?full=1</code> for the full result instead of the decision, as JSON lines: a header (<code>{"v":8,…,"files":N}</code>), one line per file with its verdict and each detector&rsquo;s opinion (the artifact first, then up to 256 of its members), then one line per report. Progress lines come first; the result begins at the line carrying <code>"v":8</code>.</p>
       </section>
 

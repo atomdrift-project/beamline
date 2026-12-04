@@ -3340,6 +3340,7 @@ function testEnv(url, extra = {}) {
     HOPPER_POLL_MS: extra.HOPPER_POLL_MS ?? "10",
     SCAN_TIMEOUT_MS: extra.SCAN_TIMEOUT_MS ?? "2000",
     MAX_BYTES: extra.MAX_BYTES,
+    BUFFER_BYTES: extra.BUFFER_BYTES,
     VERDICT_MAX_AGE: extra.VERDICT_MAX_AGE,
     HOPPER_HEDGE_MS: extra.HOPPER_HEDGE_MS,
     HOPPER_LOOKUP_MS: extra.HOPPER_LOOKUP_MS,
@@ -4579,6 +4580,103 @@ test("v1 analyze: an undeclared oversized stream is cut off, not buffered", asyn
   assert.equal(res.status, 413);
   assert.equal((await res.json()).error.code, "artifact_too_large");
   assert.ok(pulled <= 3, `pulled ${pulled} chunks of an endless body`);
+});
+
+// A stream body that counts what was pulled from it, declaring its length the
+// way an HTTP client would.
+function declaredStream(text) {
+  const bytes = new TextEncoder().encode(text);
+  const counter = { pulled: 0 };
+  const body = new ReadableStream({
+    pull(controller) {
+      counter.pulled += 1;
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  }, { highWaterMark: 0 }); // pulled only when read, so `pulled` counts reads
+  const request = new Request("http://beamline/v1/analyze", {
+    method: "POST",
+    body,
+    duplex: "half",
+    headers: { "content-length": String(bytes.byteLength) },
+  });
+  return { request, counter };
+}
+
+// Past what an isolate can hold, an upload that declares its length is passed
+// through unread to one worker: the bytes arrive intact and the answer streams
+// back as any other does.
+test("v1 analyze: a declared upload too large to hold streams to one worker", async () => {
+  let got = null;
+  const scan = await mockBackend({
+    onAnalyzeBody: (body) => {
+      got = body;
+    },
+    analyzeStream: ['{"decision":"allow","fires_at":-1,"sha256":"abc"}'],
+  });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url, BUFFER_BYTES: "8", MAX_BYTES: "64" });
+  try {
+    const { request } = declaredStream("bytes too many to hold");
+    const res = await handle(request, env, waitCtx().ctx);
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse((await res.text()).trim()).status, "analyzed");
+    assert.equal(got, "bytes too many to hold", "the streamed bytes did not reach the worker intact");
+  } finally {
+    await scan.close();
+  }
+});
+
+// A stream is read once. Offering it to a second worker would send that worker
+// nothing, so a refusal is answered `unavailable` for the caller to retry.
+test("v1 analyze: a refused streamed upload is not offered to another worker", async () => {
+  const first = await mockBackend({ analyzeStatus: 429 });
+  const second = await mockBackend({ analyzeStatus: 429 });
+  const env = testEnv(DEAD, {
+    SCAN_URL: `${first.url},${second.url}`,
+    BUFFER_BYTES: "8",
+    MAX_BYTES: "64",
+    SCAN_RETRIES: "3",
+  });
+  try {
+    const { request } = declaredStream("bytes too many to hold");
+    const res = await handle(request, env, waitCtx().ctx);
+    const row = JSON.parse((await res.text()).trim());
+    assert.equal(row.status, "unavailable");
+    assert.equal(row.cause, "saturated");
+    assert.equal(first.hits.analyze + second.hits.analyze, 1, "a consumed stream was dispatched again");
+  } finally {
+    await Promise.all([first.close(), second.close()]);
+  }
+});
+
+test("v1 analyze: a declared upload over the cap is refused unread", async () => {
+  const env = testEnv(DEAD, { SCAN_URL: DEAD, BUFFER_BYTES: "8", MAX_BYTES: "16" });
+  const { request, counter } = declaredStream("seventeen bytes!!");
+  const res = await handle(request, env, waitCtx().ctx);
+  assert.equal(res.status, 413);
+  assert.equal((await res.json()).error.code, "artifact_too_large");
+  assert.equal(counter.pulled, 0, "an oversized body was read before being refused");
+});
+
+// Without a length there is nothing to route by, so an undeclared body past
+// what can be held is refused, and told what would have worked.
+test("v1 analyze: an undeclared upload too large to hold must declare its length", async () => {
+  const env = testEnv(DEAD, { SCAN_URL: DEAD, BUFFER_BYTES: "8", MAX_BYTES: "64" });
+  const body = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new TextEncoder().encode("bytes too many to hold"));
+      controller.close();
+    },
+  });
+  const res = await handle(
+    new Request("http://beamline/v1/analyze", { method: "POST", body, duplex: "half" }),
+    env,
+    waitCtx().ctx,
+  );
+  assert.equal(res.status, 413);
+  const { error } = await res.json();
+  assert.equal(error.code, "artifact_too_large");
+  assert.match(error.message, /Content-Length/);
 });
 
 test("v1 lookup: a sha256 that is not one is refused before it becomes a key", async () => {

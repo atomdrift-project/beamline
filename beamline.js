@@ -245,7 +245,10 @@ const scanBreakers = new Map();
  * @property {string|null} busy - host already analyzing this artifact
  * @property {Ids} ids
  * @property {number} t0 - when the request arrived
- * @property {ArrayBuffer|null} bytes - an uploaded artifact
+ * @property {ArrayBuffer|null} bytes - an uploaded artifact, held
+ * @property {ReadableStream|null} stream - an uploaded artifact too large to
+ *   hold, passed through to one worker
+ * @property {boolean} upload - the caller sent the artifact, either way
  * @property {boolean} full
  * @property {number|null} sizeHint
  * @property {string|null} cacheFollow - the policy an answer may be filed
@@ -923,11 +926,21 @@ const V1_VERDICT_MAX_AGE = 259200;
 // here, at the edge, in KV or by the caller. Past that, a verdict about
 // yesterday's bytes would stand for today's (pentest F-9).
 const V1_URL_MAX_AGE = 1800;
-// The largest artifact a caller may hand us directly. A Worker holds an upload
-// in memory to be able to offer it to a second worker when the first refuses,
-// so this is a memory bound as much as a policy one. Anything bigger belongs in
-// a registry, which is what `?purl=` is for.
-const V1_MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+// The largest artifact a caller may hand us directly: Cloudflare's own cap on a
+// request body for this zone, measured at the edge on 2026-12-03 (104857600
+// bytes passed, one more was refused with Cloudflare's 413 before the Worker
+// ran). A larger cap here could never be reached. Anything bigger belongs in a
+// registry, which is what `?purl=` is for.
+const V1_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+// The largest upload held in memory. A held upload can be offered to a second
+// worker when the first refuses, and to a third when a stream dies mid-answer,
+// so up to this size an upload gets everything a named package does. Past it,
+// holding the bytes would not fit: an isolate has 128 MB for every request it
+// is serving at once. A larger upload that declares its Content-Length streams
+// straight to the one worker best placed to take it, and if that worker
+// refuses or drops it the caller is told `unavailable` and retries, which the
+// API already asks of every caller.
+const V1_BUFFER_UPLOAD_BYTES = 16 * 1024 * 1024;
 const V1_NO_ENGINE_MAX_AGE = 60;
 // How long a verdict survives in KV.
 //
@@ -2616,20 +2629,45 @@ async function handleV1Analyze(request, env, ctx, url) {
   // present and empty for every caller who named a package and sent nothing.
   // Reading emptiness as an upload turned all of those into a 400.
   let bytes = null;
+  // An upload too large to hold, passed through unread (V1_BUFFER_UPLOAD_BYTES).
+  let stream = null;
+  let uploadSize = null;
   if (request.body) {
     const max = numEnv(env, "MAX_BYTES", V1_MAX_UPLOAD_BYTES);
-    let buffered;
-    try {
-      buffered = await readBounded(request, max);
-    } catch {
-      return v1Error(400, "invalid_body", "Could not read the artifact from the request body.");
-    }
-    if (!buffered) {
+    const held = Math.min(max, numEnv(env, "BUFFER_BYTES", V1_BUFFER_UPLOAD_BYTES));
+    const declared = declaredLength(request);
+    if (declared != null && declared > max) {
       return v1Error(413, "artifact_too_large", `The artifact exceeds the ${max} byte limit.`);
     }
-    if (buffered.byteLength > 0) bytes = buffered;
+    if (declared != null && declared > held) {
+      // The platform delivers exactly the declared length, so the size is known
+      // without reading a byte, and the cap above already holds.
+      stream = request.body;
+      uploadSize = declared;
+    } else {
+      let buffered;
+      try {
+        buffered = await readBounded(request, held);
+      } catch {
+        return v1Error(400, "invalid_body", "Could not read the artifact from the request body.");
+      }
+      if (!buffered) {
+        // Only an undeclared body gets here over `held`: a declared one went to
+        // the stream above. Without a length it cannot be routed by size, so it
+        // is held or refused.
+        const message = held < max
+          ? `An artifact over ${held} bytes must declare its Content-Length (limit ${max} bytes).`
+          : `The artifact exceeds the ${max} byte limit.`;
+        return v1Error(413, "artifact_too_large", message);
+      }
+      if (buffered.byteLength > 0) {
+        bytes = buffered;
+        uploadSize = buffered.byteLength;
+      }
+    }
   }
-  if (!locator && !bytes) {
+  const upload = uploadSize != null;
+  if (!locator && !upload) {
     return v1Error(400, "missing_package", "Name an artifact with ?purl=, ?url=, or ?sha256=, or send it as the body.");
   }
   if (budget === null) {
@@ -2644,7 +2682,7 @@ async function handleV1Analyze(request, env, ctx, url) {
   }
   // Resolved after the body, because how the artifact was named decides the
   // default and an upload is only known to be one once bytes have arrived.
-  const follow = parseFollow(url.searchParams, bytes ? "bytes" : locator.type);
+  const follow = parseFollow(url.searchParams, upload ? "bytes" : locator.type);
   if (follow.error) return v1Error(400, "invalid_follow_policy", follow.error);
 
   const query = [];
@@ -2661,7 +2699,8 @@ async function handleV1Analyze(request, env, ctx, url) {
   const ids = {
     rid: ctx.rid,
     ...v1LocatorIds(ctx.rid, null, locator ? [locator] : []),
-    bytes: bytes ? bytes.byteLength : undefined,
+    bytes: uploadSize ?? undefined,
+    streamed: stream ? true : undefined,
     origin: ctx.origin || undefined,
     follow: follow.value,
     full: full || undefined,
@@ -2686,7 +2725,7 @@ async function handleV1Analyze(request, env, ctx, url) {
   // It used to be a bypass, which meant the policy this service documents most
   // loudly — `follow=none`, the one the proxy recipe tells every caller to
   // send — was the one policy that could never hit a cache in either direction.
-  if (locator && !bytes && !ctx.pin && !ctx.refresh) {
+  if (locator && !upload && !ctx.pin && !ctx.refresh) {
     const cache = await getCache(env);
     // Same ordering the lookup reads under: every policy wide enough to answer
     // this one, widest first. An analysis is the most expensive thing this
@@ -2768,7 +2807,7 @@ async function handleV1Analyze(request, env, ctx, url) {
   // 2026-09-06 the router's share of a median answer was 600ms.
   const [busy, sizeHint] = await Promise.all([
     locator ? runningWorker(env, ctx, locator, ids) : null,
-    locator?.type === "purl" ? registrySize(env, ctx, locator.value, ids) : (bytes ? bytes.byteLength : null),
+    locator?.type === "purl" ? registrySize(env, ctx, locator.value, ids) : uploadSize,
     Promise.all(scanWorkers(env, ctx.pin).map((base) => scanStats(env, ctx, base))),
   ]);
   const tries = numEnv(env, "SCAN_RETRIES", SCAN_RETRIES);
@@ -2802,11 +2841,13 @@ async function handleV1Analyze(request, env, ctx, url) {
     ids,
     t0,
     bytes,
+    stream,
+    upload,
     full,
     sizeHint,
     // Which policy an answer may be filed under, and null where nothing may be:
     // an upload has no locator to file one against.
-    cacheFollow: locator && !bytes ? follow.value : null,
+    cacheFollow: locator && !upload ? follow.value : null,
   };
   // A pass that never reached a verdict is worth making again: a 5xx, a 429 at
   // capacity, an edge timeout at 120s, a dropped connection — none of those are
@@ -2823,6 +2864,8 @@ async function handleV1Analyze(request, env, ctx, url) {
     last = pass;
     const answered = await v1Dispatch(env, ctx, job, pass);
     if (answered) return answered;
+    // A streamed upload went to its one worker and cannot be sent again.
+    if (stream) break;
     const stillWorthOffering = pass.busy > 0 && Date.now() < busyDeadline;
     if ((attempt >= tries && !stillWorthOffering) || !scanWorkers(env, ctx.pin).length) break;
     const wait = backoff(backoffBase, attempt, SCAN_RETRY_MAX_MS);
@@ -2866,8 +2909,8 @@ async function handleV1Analyze(request, env, ctx, url) {
  * @returns {Promise<ArrayBuffer|null>} null when the body exceeds `max`
  */
 async function readBounded(request, max) {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > max) return null;
+  const declared = declaredLength(request);
+  if (declared != null && declared > max) return null;
   const reader = request.body.getReader();
   const chunks = [];
   let size = 0;
@@ -2890,6 +2933,17 @@ async function readBounded(request, max) {
   return out.buffer;
 }
 
+// A request's declared body length, or null when it declares none usable.
+/**
+ * @param {Request} request
+ * @returns {number|null}
+ */
+function declaredLength(request) {
+  const raw = request.headers.get("content-length");
+  if (raw == null || !/^\d+$/.test(raw.trim())) return null;
+  return Number(raw.trim());
+}
+
 // One pass over the fleet. Returns the response, or null when every worker
 // refused and the pass is worth making again.
 /**
@@ -2901,9 +2955,9 @@ async function readBounded(request, max) {
  *   pass is worth making again
  */
 async function v1Dispatch(env, ctx, job, pass) {
-  const { url, locator, path, budget, busy, ids, t0, bytes, cacheFollow, full, sizeHint } = job;
+  const { url, locator, path, budget, busy, ids, t0, bytes, stream, upload, cacheFollow, full, sizeHint } = job;
   const workers = scanWorkers(env, ctx.pin);
-  const hint = v1Hint(locator, bytes, sizeHint);
+  const hint = v1Hint(locator, upload, sizeHint);
   let ranked = workers.length ? await rankWorkers(env, ctx, workers, ids, hint) : [];
   if (busy) {
     // A preference, not a pin: a worker whose breaker is open is not in the
@@ -2911,6 +2965,10 @@ async function v1Dispatch(env, ctx, job, pass) {
     const home = ranked.filter((base) => hostOf(base) === busy);
     if (home.length) ranked = [...home, ...ranked.filter((base) => hostOf(base) !== busy)];
   }
+  // A stream is read once, so it is offered to the best-placed worker alone.
+  // The ranking already set aside any worker whose upload limit, big-job slots
+  // or capacity would refuse it.
+  if (stream) ranked = ranked.slice(0, 1);
   for (const base of ranked) {
     const worker = hostOf(base);
     lastDispatch.set(base, Date.now());
@@ -2929,7 +2987,9 @@ async function v1Dispatch(env, ctx, job, pass) {
       upstream = await fetch(`${base}${path}`, {
         method: "POST",
         headers: scanHeaders(env, ctx),
-        body: bytes,
+        body: bytes ?? stream,
+        // Required of a stream body by the fetch standard; a buffer needs none.
+        ...(stream ? { duplex: "half" } : {}),
       });
     } catch {
       if (pass) pass.broken += 1;
@@ -3116,13 +3176,19 @@ async function v1Dispatch(env, ctx, job, pass) {
  * @returns {Promise<{body: ReadableStream, base: string}|null>}
  */
 async function v1Resume(env, ctx, job, tried) {
-  const { path, bytes, ids, locator, sizeHint } = job;
+  const { path, bytes, stream, upload, ids, locator, sizeHint } = job;
   // An aborted request has nobody left to finish the analysis for, and every
   // fetch below would be made with a signal that is already tripped.
   if (clientAborted(ctx)) return null;
+  // A streamed upload's bytes went to the worker that lost it and were never
+  // held here, so there is nothing to hand to another.
+  if (stream) {
+    logLine("v1_analyze_resume", { src: "none", unavailable: true, streamed: true, ...ids });
+    return null;
+  }
   const workers = scanWorkers(env, ctx.pin);
   if (!workers.length) return null;
-  const hint = v1Hint(locator, bytes, sizeHint);
+  const hint = v1Hint(locator, upload, sizeHint);
   const [ranked, busy] = await Promise.all([
     rankWorkers(env, ctx, workers, ids, hint),
     locator ? runningWorker(env, ctx, locator, ids) : null,
@@ -4334,13 +4400,13 @@ function whaleSlowdown(stats, hint) {
 // before dispatch, how big it is.
 /**
  * @param {Locator|null} locator
- * @param {ArrayBuffer|null} bytes
+ * @param {boolean} upload - the caller sent the artifact
  * @param {number|null} sizeHint
  * @returns {Hint}
  */
-function v1Hint(locator, bytes, sizeHint) {
+function v1Hint(locator, upload, sizeHint) {
   const hint = locator?.type === "purl" ? { purl: locator.value } : {};
-  if (bytes) hint.upload = true;
+  if (upload) hint.upload = true;
   if (sizeHint != null) hint.bytes = sizeHint;
   return hint;
 }

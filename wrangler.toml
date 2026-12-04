@@ -59,7 +59,10 @@ head_sampling_rate = 1
 invocation_logs = false
 
 [vars]
-MAX_BYTES = "16777216"
+# Largest upload: the zone's own request-body cap, measured at the edge
+# 2026-12-03 (104857600 passed, 104857601 got Cloudflare's 413). Uploads over
+# BUFFER_BYTES (default 16 MiB) stream to one worker instead of being held.
+MAX_BYTES = "104857600"
 SCAN_TIMEOUT_MS = "1800000"
 # How long a verdict stays in caches.default.
 #
