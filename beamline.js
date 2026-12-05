@@ -1736,6 +1736,30 @@ function validArtifactUrl(value) {
   }
 }
 
+// An absolute provenance URL accompanying uploaded bytes: http(s), ftp, scp,
+// or sftp with a host, no credentials, no control characters, and within 2048
+// bytes. Recorded in hopper provenance without affecting cache keys or verdict
+// identity.
+/**
+ * @param {string} value
+ * @returns {boolean}
+ */
+function validUploadSourceUrl(value) {
+  // eslint-disable-next-line no-control-regex
+  if (!value || value.length > 2048 || /[\x00-\x1f\x7f]/.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      ["http:", "https:", "ftp:", "scp:", "sftp:"].includes(parsed.protocol) &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * @param {string} rid
  * @param {string|null} sha
@@ -2516,7 +2540,7 @@ async function handleV1Flush(env, ctx, url) {
  * @param {URL} url
  * @returns {{locator: Locator|null, error?: undefined}|{error: Response}}
  */
-function oneLocator(url) {
+function oneLocator(url, { allowUploadUrl = false } = {}) {
   const purl = normalizePurl(queryValues(url, "purl")[0]);
   const artifactUrl = (url.searchParams.get("url") || "").trim();
   const sha256 = (url.searchParams.get("sha256") || "").trim().toLowerCase();
@@ -2526,8 +2550,11 @@ function oneLocator(url) {
   if (sha256 && !SHA_RE.test(sha256)) {
     return { error: v1Error(400, "invalid_sha256", "sha256 must be 64 hexadecimal characters.") };
   }
-  if (artifactUrl && !validArtifactUrl(artifactUrl)) {
-    return { error: v1Error(400, "invalid_url", "url must be an absolute http or https URL with no credentials in it.") };
+  if (artifactUrl && !(allowUploadUrl ? validUploadSourceUrl(artifactUrl) : validArtifactUrl(artifactUrl))) {
+    const msg = allowUploadUrl
+      ? "url must be an absolute http, https, ftp, scp, or sftp URL with no credentials in it."
+      : "url must be an absolute http or https URL with no credentials in it.";
+    return { error: v1Error(400, "invalid_url", msg) };
   }
   if (purl) return { locator: { type: "purl", value: purl } };
   if (artifactUrl) return { locator: { type: "url", value: artifactUrl } };
@@ -2725,7 +2752,7 @@ async function handleV1Analyze(request, env, ctx, url) {
   const budget = parseFalsePositiveBudget(budgetRaw);
   const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const full = url.searchParams.get("full") === "1";
-  const named = oneLocator(url);
+  const named = oneLocator(url, { allowUploadUrl: true });
   if (named.error) return named.error;
   const { locator } = named;
   const bySha = locator?.type === "sha256";
@@ -2786,6 +2813,9 @@ async function handleV1Analyze(request, env, ctx, url) {
   const upload = uploadSize != null;
   if (!locator && !upload) {
     return v1Error(400, "missing_package", "Name an artifact with ?purl=, ?url=, or ?sha256=, or send it as the body.");
+  }
+  if (!upload && locator?.type === "url" && !validArtifactUrl(locator.value)) {
+    return v1Error(400, "invalid_url", "url must be an absolute http or https URL with no credentials in it.");
   }
   if (budget === null) {
     return v1Error(
@@ -2923,7 +2953,7 @@ async function handleV1Analyze(request, env, ctx, url) {
   // right now. In sequence they cost a worker round trip apiece; measured
   // 2026-09-06 the router's share of a median answer was 600ms.
   const [busy, sizeHint] = await Promise.all([
-    locator ? runningWorker(env, ctx, locator, ids) : null,
+    locator && !upload ? runningWorker(env, ctx, locator, ids) : null,
     locator?.type === "purl" ? registrySize(env, ctx, locator.value, ids) : uploadSize,
     Promise.all(scanWorkers(env, ctx.pin).map((base) => scanStats(env, ctx, base))),
   ]);

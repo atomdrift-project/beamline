@@ -6604,3 +6604,66 @@ test("only the legacy shape is looked up, not anything that starts like it", asy
   }
   assert.equal(kv.reads, 2);
 });
+
+test("v1 analyze: upload accepts provenance ?url= (http/scp) without caching under it", async () => {
+  const sha = "a1b2c3d4".repeat(8);
+  const decision = JSON.stringify({
+    decision: "block", sha256: sha, severity: "hostile",
+    fires_at: 3, reason: null, findings: [], engine_version: "2.8.0", analyzed_at: "2026-08-01T00:00:00Z",
+  });
+  for (const srcUrl of ["http://113.94.58.151:7431/i", "scp://182.44.4.202/tmp/dropper"]) {
+    let forwardedUrl = null;
+    let forwardedFollow = null;
+    const scan = await mockBackend({
+      onAnalyzeQuery: (u) => {
+        forwardedUrl = u.searchParams.get("url");
+        forwardedFollow = u.searchParams.get("follow");
+      },
+      analyzeStream: [decision],
+    });
+    const cache = _test.memoryCache();
+    const env = testEnv(DEAD, { SCAN_URL: scan.url, cache });
+    const ctx = waitCtx();
+    try {
+      const res = await handle(
+        new Request(`http://beamline/v1/analyze?url=${encodeURIComponent(srcUrl)}`, {
+          method: "POST",
+          body: "uploaded honeypot bytes",
+          headers: { "content-type": "application/octet-stream", "x-filename": "dropper" },
+        }),
+        env,
+        ctx.ctx,
+      );
+      assert.equal(res.status, 200, `upload with ${srcUrl} should succeed`);
+      await res.text();
+      await ctx.flush();
+      assert.equal(forwardedUrl, srcUrl, "beamline must forward provenance ?url= to scan");
+      assert.equal(forwardedFollow, "all", "upload with ?url= keeps bytes follow default");
+      const cached = await cache.match(new Request(`http://beamline/v1/lookup?url=${encodeURIComponent(srcUrl)}&follow=all`));
+      assert.equal(cached, null, "uploaded bytes must never warm the ?url= cache key");
+    } finally {
+      await scan.close();
+    }
+  }
+
+  // Without a body, non-http(s) URLs are still rejected.
+  const noBody = await handle(
+    new Request(`http://beamline/v1/analyze?url=${encodeURIComponent("scp://182.44.4.202/tmp/dropper")}`, { method: "POST" }),
+    testEnv(DEAD, { SCAN_URL: "http://unused" }),
+    noopCtx(),
+  );
+  assert.equal(noBody.status, 400);
+  assert.equal((await noBody.json()).error.code, "invalid_url");
+
+  // Credentials in a provenance URL are rejected even with a body.
+  const withCreds = await handle(
+    new Request(`http://beamline/v1/analyze?url=${encodeURIComponent("scp://root:pw@182.44.4.202/tmp/dropper")}`, {
+      method: "POST",
+      body: "uploaded bytes",
+    }),
+    testEnv(DEAD, { SCAN_URL: "http://unused" }),
+    noopCtx(),
+  );
+  assert.equal(withCreds.status, 400);
+  assert.equal((await withCreds.json()).error.code, "invalid_url");
+});

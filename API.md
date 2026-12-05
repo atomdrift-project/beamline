@@ -182,6 +182,9 @@ $ curl -sN -X POST --data-binary @suspect.tgz \
   If such an upload is answered `unavailable`, send it again.
 - `?purl=` may accompany the bytes. It records where they came from and is
   echoed in each finding's `pkg`; the verdict is still about the bytes.
+- `?url=` may accompany the bytes (`http`, `https`, `ftp`, `scp`, or `sftp`
+  without credentials). It records where the bytes were observed in provenance;
+  the verdict is still keyed and cached by the bytes' digest alone.
 - Two callers uploading the same bytes share one analysis.
 
 ### Analyzing a URL
@@ -445,13 +448,12 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `missing_package` | 400 | No `purl`, `url`, or `sha256`. |
 | `multiple_locators` | 409 | More than one of `purl`, `url`, and `sha256`. |
 | `invalid_purl` | 400 | Not a package URL. |
-| `invalid_url` | 400 | Not an absolute `http` or `https` URL, or one carrying credentials. |
+| `invalid_url` | 400 | Not an absolute `http` or `https` URL (or `ftp`/`scp`/`sftp` with uploaded bytes), or one carrying credentials. |
 | `invalid_sha256` | 400 | Not 64 hexadecimal characters. |
 | `invalid_follow_policy` | 400 | Unknown, empty, or contradictory `follow` selection. |
 | `invalid_false_positive_budget` | 400 | Not a whole number from 0 to 3000. |
 | `invalid_min_schema` | 400 | Not a whole number. |
 | `too_many_packages` | 413 | Over 50 in one request. Use several requests. |
-| `url_with_body` | 400 | An exact URL cannot be combined with uploaded bytes. |
 | `empty_artifact` | 400 | The uploaded body had no bytes. |
 | `artifact_too_large` | 413 | Over the 100 MiB upload cap, or over 16 MiB without a `Content-Length`. |
 | `invalid_body` | 400 | The body could not be read. |
