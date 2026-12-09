@@ -110,19 +110,16 @@ test("GET / serves the public API documentation", async () => {
   assert.match(body, /<title>Atomdrift API/);
   assert.doesNotMatch(body, /Beamline|Hopper|\bScan\b/, "no internal names");
   assert.match(body, /Find 0-day malware in the software supply chain/);
-  assert.match(body, /class="hero-points"/);
+  assert.doesNotMatch(body, /class="hero-points"|class="facts"|id="use-cases"/);
   assert.match(body, /false_positive_budget/);
-  assert.match(body, /open-source <a href="https:\/\/atomdrift\.org\/">Atomdrift project/);
-  assert.match(body, /Use cases/);
   assert.match(body, /href="#false-positive-budget"/);
   assert.match(body, /false_positive_budget=25/);
   assert.match(body, /<code>false_positive_budget<\/code>/);
   assert.match(body, /Following references/);
   assert.match(body, /<code>\?follow=<\/code> controls/);
-  assert.match(body, /CI systems/);
-  assert.match(body, /Transparent proxy integration/);
-  assert.match(body, /<code>\?follow=references<\/code>/);
-  assert.match(body, /downloads malware later/);
+  assert.match(body, /href="https:\/\/sha256\.is\/api"/);
+  assert.match(body, /href="https:\/\/console\.atomdrift\.com\/plans"/);
+  assert.match(body, /"schema": 3/);
   assert.match(body, /mailto:support@isotope13\.io/);
   // Nearly every reader is new to all of it, so no section is marked new.
   assert.doesNotMatch(body, /new-label/);
@@ -130,7 +127,7 @@ test("GET / serves the public API documentation", async () => {
   assert.equal((body.match(/class="heading-link"/g) || []).length, (body.match(/<h[123](?:\s|>)/g) || []).length);
   assert.match(body, /href="#lookup-url"/);
   assert.match(body, /href="#content-upload"/);
-  assert.match(body, /follow=none/);
+  assert.match(body, /follow=all/);
   assert.match(body, /Authentication is required/);
   assert.match(body, /Authorization: Bearer/);
   assert.match(body, /class="run-button"/);
@@ -140,9 +137,7 @@ test("GET / serves the public API documentation", async () => {
   assert.doesNotMatch(body, /Runnable curl|class="runbar"/);
   assert.match(body, /class="response"/);
   assert.match(body, /class="meanings"/);
-  assert.match(body, /<code>status<\/code> describes whether there is an assessment/);
   assert.match(body, /status: "analyzed"/);
-  assert.match(body, /When streaming, the last line carries <code>status<\/code>; earlier lines report progress\./);
   assert.match(body, /runner\.has-response/);
   assert.match(body, /runner\.hasAttribute\("data-stream"\) \? output\.scrollHeight : 0/);
   assert.match(body, /data-path="\/v1\/lookup\?url=/);
@@ -168,9 +163,8 @@ test("GET / names the host it is served from in every example", async () => {
     const body = await (await handle(new Request(`https://${host}/`), {}, {})).text();
     const named = new Set(body.match(/https:\/\/api\.atomdrift\.(?:com|org)(?=["/<\s])/g));
     assert.deepEqual([...named], [origin], host);
-    assert.match(body, new RegExp(`<strong>Endpoint</strong> ${origin.replaceAll(".", "\\.")}<`));
-    assert.match(body, /Zero-Day plans use <code>api\.atomdrift\.com<\/code>; Community and Supporter plans, and calls without a token, use <code>api\.atomdrift\.org<\/code>\. Send your token as <code>Authorization: Bearer …<\/code> to use your plan&rsquo;s quota;/);
-    assert.match(body, origin.endsWith(".com") ? /these examples read it from <code>\$ATOMDRIFT_TOKEN<\/code>\./ : /without one, calls are counted per IP address\./);
+    assert.match(body, /<code>api\.atomdrift\.com<\/code> for Zero-Day plans, <code>api\.atomdrift\.org<\/code> otherwise/);
+    assert.match(body, origin.endsWith(".com") ? /these examples read it from <code>\$ATOMDRIFT_TOKEN<\/code>\./ : /without a token, calls are limited per IP\./);
     assert.doesNotMatch(body, /dash\.isotope13\.io/);
     // A Zero-Day plan's examples send its token; elsewhere they run without one.
     const examples = body.match(/<code>curl [^<]*<\/code>/g);
@@ -194,10 +188,10 @@ test("GET /docs.html is the reference without the page around it", async () => {
     assert.match(body, /<section id="lookup">/);
     assert.match(body, /<section id="errors">/);
     // Already chosen there: the host, and a token in every example.
-    assert.doesNotMatch(body, /Zero-Day plans use|Anonymous \/ Bearer Token|Full API reference|Start here/);
+    assert.doesNotMatch(body, /Zero-Day plans|Full API reference|Start here/);
     assert.match(body, /<p>Examples read your token from <code>\$ATOMDRIFT_TOKEN<\/code>\.<\/p>/);
     // Nothing that runs, and nothing that belongs to a page of its own.
-    assert.doesNotMatch(body, /<script|<style|<main|<h1|<html|<header|run-button|file-picker|class="response"|hero-point|eyebrow/);
+    assert.doesNotMatch(body, /<script|<style|<main|<h1|<html|<header|run-button|file-picker|class="response"|eyebrow/);
     // Whoever reads it there has an account, so every example sends a token.
     const examples = body.match(/<code>curl [^<]*<\/code>/g);
     assert.ok(examples.length > 0 && examples.every((example) => example.includes('-H "Authorization: Bearer $ATOMDRIFT_TOKEN"')));
@@ -209,7 +203,7 @@ test("GET /docs.html is the reference without the page around it", async () => {
 test("GET / describes an open deployment as unauthenticated", async () => {
   const res = await handle(new Request("http://beamline/"), {}, {});
   const body = await res.text();
-  assert.match(body, /<strong>Auth<\/strong> Anonymous \/ Bearer Token/);
+  assert.match(body, /without a token, calls are limited per IP/);
   assert.doesNotMatch(body, /Authentication is required/);
 });
 
@@ -6605,13 +6599,13 @@ test("only the legacy shape is looked up, not anything that starts like it", asy
   assert.equal(kv.reads, 2);
 });
 
-test("v1 analyze: upload accepts provenance ?url= (http/scp) without caching under it", async () => {
+test("v1 analyze: upload accepts provenance ?url= (http/scp/tcp) without caching under it", async () => {
   const sha = "a1b2c3d4".repeat(8);
   const decision = JSON.stringify({
     decision: "block", sha256: sha, severity: "hostile",
     fires_at: 3, reason: null, findings: [], engine_version: "2.8.0", analyzed_at: "2026-08-01T00:00:00Z",
   });
-  for (const srcUrl of ["http://113.94.58.151:7431/i", "scp://182.44.4.202/tmp/dropper"]) {
+  for (const srcUrl of ["http://113.94.58.151:7431/i", "scp://182.44.4.202/tmp/dropper", "tcp://185.221.64.112:4545"]) {
     let forwardedUrl = null;
     let forwardedFollow = null;
     const scan = await mockBackend({

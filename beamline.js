@@ -1737,7 +1737,7 @@ function validArtifactUrl(value) {
 }
 
 // An absolute provenance URL accompanying uploaded bytes: http(s), ftp, scp,
-// or sftp with a host, no credentials, no control characters, and within 2048
+// sftp, or tcp (a raw socket, such as a netcat stager) with a host, no credentials, no control characters, and within 2048
 // bytes. Recorded in hopper provenance without affecting cache keys or verdict
 // identity.
 /**
@@ -1750,7 +1750,7 @@ function validUploadSourceUrl(value) {
   try {
     const parsed = new URL(value);
     return (
-      ["http:", "https:", "ftp:", "scp:", "sftp:"].includes(parsed.protocol) &&
+      ["http:", "https:", "ftp:", "scp:", "sftp:", "tcp:"].includes(parsed.protocol) &&
       Boolean(parsed.hostname) &&
       !parsed.username &&
       !parsed.password
@@ -2552,7 +2552,7 @@ function oneLocator(url, { allowUploadUrl = false } = {}) {
   }
   if (artifactUrl && !(allowUploadUrl ? validUploadSourceUrl(artifactUrl) : validArtifactUrl(artifactUrl))) {
     const msg = allowUploadUrl
-      ? "url must be an absolute http, https, ftp, scp, or sftp URL with no credentials in it."
+      ? "url must be an absolute http, https, ftp, scp, sftp, or tcp URL with no credentials in it."
       : "url must be an absolute http or https URL with no credentials in it.";
     return { error: v1Error(400, "invalid_url", msg) };
   }
