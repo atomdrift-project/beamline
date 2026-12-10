@@ -813,6 +813,49 @@ test("v1 analyze: full=1 relays the version 8 body whole and caches it apart", a
   }
 });
 
+test("v1 analyze: an exact FPR and the default share a canonical analysis", async () => {
+  const asked = [];
+  const scan = await mockBackend({
+    analyzeStream: (url) => {
+      asked.push(url.searchParams.get("fpr"));
+      return url.searchParams.get("full") === "1" ? FULL_RESULT : [JSON.stringify({
+        decision: "allow", severity: "suspicious", fires_at: 100, cutoff: 3000,
+        engine_version: "3.0.0", purl: "pkg:npm/app@1.0.0", sha256: HELLO_SHA,
+      })];
+    },
+  });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url });
+  const ask = async (suffix) => {
+    const ctx = waitCtx();
+    const res = await handle(
+      new Request("http://beamline/v1/analyze?purl=pkg%3Anpm%2Fapp%401.0.0" + suffix, { method: "POST" }),
+      env, ctx.ctx,
+    );
+    const body = await res.text();
+    await ctx.flush();
+    return [res.headers.get("x-beamline-source"), body];
+  };
+  try {
+    await ask("&full=1&fpr=0");
+    const [fullSource, fullBody] = await ask("&full=1");
+    assert.equal(fullSource, "cache");
+    assert.equal(fullBody, FULL_RESULT.join("\n") + "\n");
+
+    const [, first] = await ask("&fpr=1");
+    const [source, second] = await ask("");
+    assert.equal(source, "cache");
+    assert.equal(JSON.parse(first).severity, "suspicious");
+    assert.equal(JSON.parse(first).cutoff, 3000);
+    assert.equal(JSON.parse(first).likelihood, 0.99);
+    assert.equal(JSON.parse(second).severity, "hostile");
+    assert.equal(JSON.parse(second).cutoff, 3000);
+    assert.equal(JSON.parse(second).likelihood, 0.99);
+    assert.deepEqual(asked, ["0", "1"]);
+  } finally {
+    await scan.close();
+  }
+});
+
 test("v1 analyze: a full result cut short is relayed but never cached", async () => {
   const purl = "pkg:npm/cut@1.0.0";
   const scan = await mockBackend({ analyzeStream: () => FULL_RESULT.slice(0, 2) });
@@ -2918,6 +2961,77 @@ test("v1: beamline applies the budget and stores one document", async () => {
   }
 });
 
+test("v1: a warm lookup resolves its preset from the stored bundle", async () => {
+  let asks = 0;
+  const scan = await mockBackend({ v1: () => {
+    asks += 1;
+    return {
+      decision: "block", purl: "pkg:npm/policy-example@1.0.0", severity: "hostile",
+      cutoff: 3000,
+      fires_at: 2500, findings: [],
+    };
+  } });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url });
+  const ask = async (suffix) => {
+    const ctx = waitCtx();
+    const res = await handle(
+      new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Fpolicy-example%401.0.0${suffix}`),
+      env, ctx.ctx,
+    );
+    await ctx.flush();
+    return [res.status, await res.json()];
+  };
+  try {
+    for (const [suffix, severity] of [
+      ["", "hostile"], ["&level=4", "suspicious"], ["&fpr=0", "benign"],
+      ["&false_positive_budget=32767", "hostile"],
+    ]) {
+      const [status, row] = await ask(suffix);
+      assert.equal(status, 200);
+      assert.equal(row.cutoff, 3000);
+      assert.equal(row.likelihood, 0.81);
+      assert.equal(row.severity, severity);
+    }
+    for (const malformed of ["&level=4&fpr=0", "&fpr=0&fpr=0", "&level=10", "&fpr=32768"]) {
+      assert.equal((await ask(malformed))[0], 400);
+    }
+    assert.equal(asks, 1);
+  } finally {
+    await scan.close();
+  }
+});
+
+test("v1: an assigned grade survives a cold lookup and a warm FPR override", async () => {
+  let asks = 0;
+  const scan = await mockBackend({ v1: () => {
+    asks += 1;
+    return {
+      decision: "allow", purl: "pkg:npm/floor-example@1.0.0", severity: "suspicious",
+      severity_is_fixed: true, cutoff: 3000,
+      fires_at: 100, findings: [],
+    };
+  } });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url });
+  try {
+    for (const suffix of ["&fpr=0", "", "&fpr=32767"]) {
+      const ctx = waitCtx();
+      const res = await handle(
+        new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Ffloor-example%401.0.0${suffix}`),
+        env, ctx.ctx,
+      );
+      await ctx.flush();
+      assert.equal(res.status, 200);
+      const row = await res.json();
+      assert.equal(row.severity, "suspicious");
+      assert.equal(row.cutoff, 3000);
+      assert.equal(row.likelihood, undefined);
+    }
+    assert.equal(asks, 1);
+  } finally {
+    await scan.close();
+  }
+});
+
 test("v1: KV is L1 behind Cache API and still applies the budget", async () => {
   let reads = 0;
   let writes = 0;
@@ -4965,9 +5079,9 @@ test("v1 analyze: a worker that leaves without an answer is filed under why", as
 });
 
 // Drives one analyze against `SCAN_URL` and returns the parsed NDJSON frames.
-async function analyzeFrames(env) {
+async function analyzeFrames(env, extra = "") {
   const res = await handle(
-    new Request("http://beamline/v1/analyze?purl=pkg%3Anpm%2Fcut%401.0.0", { method: "POST" }),
+    new Request(`http://beamline/v1/analyze?purl=pkg%3Anpm%2Fcut%401.0.0${extra}`, { method: "POST" }),
     env,
     waitCtx().ctx,
   );
@@ -4977,11 +5091,16 @@ async function analyzeFrames(env) {
 
 test("v1 analyze: a stream cut mid-answer is finished by another worker", async () => {
   _test.reset();
-  const dying = await mockBackend({ analyzeStream: [CUT_FRAME, CUT_DECISION], analyzeCut: 1 });
-  const healthy = await mockBackend({ analyzeStream: [CUT_FRAME, CUT_DECISION] });
+  const levels = [];
+  const framesFor = (url) => {
+    levels.push(url.searchParams.get("level"));
+    return [CUT_FRAME, CUT_DECISION];
+  };
+  const dying = await mockBackend({ analyzeStream: framesFor, analyzeCut: 1 });
+  const healthy = await mockBackend({ analyzeStream: framesFor });
   const env = testEnv(DEAD, { SCAN_URL: `${dying.url},${healthy.url}` });
   try {
-    const frames = await analyzeFrames(env);
+    const frames = await analyzeFrames(env, "&level=4");
     assert.equal(frames.at(-1).status, "analyzed", "the caller never got a decision");
     assert.equal(
       frames.some((f) => f.state === "resumed"),
@@ -4989,6 +5108,7 @@ test("v1 analyze: a stream cut mid-answer is finished by another worker", async 
       "the handover was not announced to the caller",
     );
     assert.equal(healthy.hits.analyze, 1, "the surviving worker was never asked");
+    assert.deepEqual(levels, ["4", "4"], "handover changed the requested selector");
   } finally {
     await Promise.all([dying.close(), healthy.close()]);
   }

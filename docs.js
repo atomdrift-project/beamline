@@ -103,10 +103,10 @@ function docsContent(authRequired, origin, auth) {
       </section>
 
       <section id="false-positive-budget"><h2><a class="heading-link" href="#false-positive-budget">False-positive budget</a></h2>
-        <p><code>false_positive_budget</code> sets the false-positive rate you accept, per 100 million benign files (0–3000; default 25, recommended 1–250).</p>
+        <p>Use <code>level=0</code> through <code>level=9</code> for model-relative presets. Omit the parameter or use <code>level=5</code> for the model recommendation. Use <code>fpr</code> for an exact budget of 0–32767 false positives per 100 million benign files. The v1 API also accepts <code>false_positive_budget</code> as an alias for <code>fpr</code>.</p>
         <pre><code>GET /v1/lookup?purl=…&amp;false_positive_budget=25
 POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
-        <p><code>fires_at</code> is the tightest budget at which the artifact is hostile (<code>-1</code> means never). Severity is <code>hostile</code> at or below your budget, <code>suspicious</code> above it up to 100&times; your budget (min 500, max 25,000), and <code>benign</code> above that or at <code>-1</code>.</p>
+        <p>When model policy is available, <code>cutoff</code> gives the bundle's recommended hostile cutoff and <code>likelihood</code> gives the estimated hostile probability (<code>0.0</code>–<code>1.0</code> at a 1-in-1,000 base rate). A legacy record defaults to 25. <code>fires_at</code> is the existing verdict marker, where <code>-1</code> means it never fires.</p>
       </section>
 
       <section id="follow"><h2><a class="heading-link" href="#follow">Following references</a></h2>
@@ -131,7 +131,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
 }</code></pre>
         <p>Empty fields are omitted.</p>
         <ul class="meanings">
-          <li><code>status: "analyzed"</code> — <code>severity</code> derived from <code>fires_at</code> and your budget.</li>
+          <li><code>status: "analyzed"</code> — verdict is available; the requested FPR reclassifies measured evidence, except when <code>severity_is_fixed</code> is true.</li>
           <li><code>status: "unanalyzed"</code> — not analyzed yet; <code>severity</code> is <code>unknown</code>.</li>
           <li><code>status: "unavailable"</code> — API could not answer; <code>cause</code> is retryable for <code>saturated</code> or <code>mixed</code>, not for <code>unreachable</code> or <code>no_workers</code>.</li>
         </ul>

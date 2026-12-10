@@ -308,7 +308,10 @@ presence.
 | `url` | string | The exact URL, as sent. |
 | `sha256` | string | Digest of the exact bytes analyzed. |
 | `severity` | string | `benign`, `suspicious`, `hostile`, `dual-use`, or `unknown`. |
-| `fires_at` | int | How strongly the artifact grades hostile; lower is worse. See below. |
+| `fires_at` | int | Merged verdict marker, which can be assigned. Lower is worse. |
+| `likelihood` | number | Estimated probability (`0.0`–`1.0`) the artifact is hostile at a 1-in-1,000 base rate; `0.0` for clean/cleared, `1.0` for confirmed bad, omitted when unmeasured or fixed. |
+| `cutoff` | int | Model's recommended hostile cutoff (per 100M benign files), when known. |
+| `severity_is_fixed` | bool | Present and true when assigned evidence or a review fixes severity independently of FPR. |
 | `reason` | string | One sentence from the analysis. |
 | `label` | string | A person's ruling on these exact bytes: `good`, `bad`, or `dual-use`. |
 | `cause` | string | Why Beamline could not answer. Only on `unavailable`. |
@@ -319,29 +322,33 @@ presence.
 | `analyzed_at` | string | RFC 3339. When the analysis ran. |
 | `schema` | int | Version of this shape; see [schema and min_schema](#schema-and-min_schema). |
 
-### fires_at, false_positive_budget, and severity
+### Model presets and exact FPR
 
-`fires_at` and `false_positive_budget` share one scale: false positives per 100
-million benign files.
+Both lookup and analyze accept one policy parameter.
 
-- `fires_at` is **measured**: the tightest budget at which this artifact grades
-  hostile. Lower is worse. `-1` means it never fires. It is omitted when no
-  level applies.
-- `false_positive_budget` is **chosen**: how many false positives you will
-  tolerate. Pass it to either route. The default is 25; the recommended range
-  is 1 to 250. Values through 3000 are accepted.
-
-Beamline derives `severity` from the two:
-
-| `fires_at` | `severity` |
+| Parameter | Meaning |
 | --- | --- |
-| `-1` | `benign` |
-| At or below the budget | `hostile` |
-| Above the budget, up to 100 times it (at least 500, at most 25000) | `suspicious` |
-| Higher | `benign` |
+| Omitted or `level=5` | The model's recommended budget |
+| `level=0` through `level=9` | Preset relative to the model's recommendation, halving/doubling per step (`default_fpr * 2^(level - 5)`) |
+| `fpr=N` | Exact budget per 100 million benign files, 0 through 32767 (`fpr=0` targets 0.5 per 100M) |
+| `false_positive_budget=N` | Deprecated v1 spelling of the same exact budget |
 
-At the default budget of 25, `hostile` is 0 to 25 and `suspicious` runs through
-2500. You can also apply your own policy to `fires_at` directly.
+For example, with a recommendation of 3000, preset 4 resolves to 1500.
+Presets are rounded to a whole budget, floored at 1 when positive, and capped
+at 32767. A legacy record without model policy uses a recommendation of 25.
+Conflicting or repeated policy parameters return 400.
+
+A result with model policy carries `cutoff` (the bundle's recommended hostile
+cutoff per 100M benign files) and `likelihood` (estimated probability `0.0`–`1.0`
+that the artifact is hostile at a 1-in-1,000 reference base rate). In a batch,
+each row uses its own model policy. The selector does not change which evidence
+Scan collects. Compact answers apply it when rendered. `full=1` returns the
+canonical analysis document, not a separate decision at the requested FPR.
+`fires_at` is the existing verdict marker. A value of -1
+means it never fires. A nonnegative marker at or below the requested budget
+reads as hostile. Above it and through the suspicious ceiling it reads as
+suspicious. The ceiling is `min(32767, max(500, 100 * budget))`.
+Reviews and explicit evidence can also settle severity.
 
 ### label
 
@@ -451,7 +458,7 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `invalid_url` | 400 | Not an absolute `http` or `https` URL (or `ftp`/`scp`/`sftp`/`tcp` with uploaded bytes), or one carrying credentials. |
 | `invalid_sha256` | 400 | Not 64 hexadecimal characters. |
 | `invalid_follow_policy` | 400 | Unknown, empty, or contradictory `follow` selection. |
-| `invalid_false_positive_budget` | 400 | Not a whole number from 0 to 3000. |
+| `invalid_false_positive_budget` | 400 | Invalid, repeated or conflicting policy parameters. |
 | `invalid_min_schema` | 400 | Not a whole number. |
 | `too_many_packages` | 413 | Over 50 in one request. Use several requests. |
 | `empty_artifact` | 400 | The uploaded body had no bytes. |

@@ -241,7 +241,7 @@ const scanBreakers = new Map();
  * @property {URL} url
  * @property {Locator|null} locator
  * @property {string} path - the path asked of a worker
- * @property {number} budget - false_positive_budget
+ * @property {FprPolicy} budget - client's policy selection
  * @property {string|null} busy - host already analyzing this artifact
  * @property {Ids} ids
  * @property {number} t0 - when the request arrived
@@ -1075,10 +1075,10 @@ const V1_KV_MAX_AGE = 90 * 24 * 60 * 60;
 // KV refuses anything shorter, so a misconfigured horizon must not turn every
 // write into a throw.
 const KV_MIN_TTL = 60;
+/** @typedef {number|{level: number}|undefined} FprPolicy */
 const DEFAULT_FALSE_POSITIVE_BUDGET = 25;
-// The loosest budget a caller may name. Past it nothing a caller would block
-// on is left, so a larger value is a typo, not a policy.
-const MAX_FALSE_POSITIVE_BUDGET = 3000;
+// The wire supports unsigned 16-bit calibrated firing budgets.
+const MAX_FALSE_POSITIVE_BUDGET = 32767;
 // Scan's suspicious band: a level above the budget but within a hundred times
 // it, never below L500 nor past the grid's L25000. The default budget of 25
 // reviews through L2500. Mirrors scan's `model::suspicious_ceiling`, which
@@ -1101,8 +1101,7 @@ const GRID_MAX_LEVEL = 25000;
  * @returns {Promise<Response>}
  */
 async function handleV1Lookup(env, ctx, url) {
-  const budgetRaw = url.searchParams.get("false_positive_budget");
-  const budget = parseFalsePositiveBudget(budgetRaw);
+  const budget = parseFprPolicy(url.searchParams);
   const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const purls = queryValues(url, "purl").map((value) => normalizePurl(value)).filter(Boolean);
   const urls = url.searchParams.getAll("url").map((value) => value.trim()).filter(Boolean);
@@ -1145,7 +1144,7 @@ async function handleV1Lookup(env, ctx, url) {
     return v1Error(
       400,
       "invalid_false_positive_budget",
-      `false_positive_budget must be a whole number from 0 to 3000, not ${JSON.stringify(budgetRaw)}.`,
+      "Supply one policy parameter: level (0 to 9), fpr or false_positive_budget (0 to 32767).",
     );
   }
   if (minSchema === null) {
@@ -1246,7 +1245,7 @@ async function handleV1Lookup(env, ctx, url) {
  * @param {string} path - the cache path the caller's question resolved to
  * @param {string} sha
  * @param {Locator[]} locators
- * @param {number} budget - false_positive_budget
+ * @param {FprPolicy} budget - client's policy selection
  * @param {string} follow - the resolved follow policy
  * @returns {Promise<Response>}
  */
@@ -1707,16 +1706,51 @@ function v1DecisionSha(body) {
   return typeof sha === "string" && SHA_RE.test(sha) ? sha : null;
 }
 
-/**
- * @param {string|null} raw - the query value; null when absent
- * @returns {number|null} the budget, or null when it is not a whole number from 0 to 3000
- */
-function parseFalsePositiveBudget(raw) {
-  if (raw === null) return DEFAULT_FALSE_POSITIVE_BUDGET;
-  const value = String(raw).trim();
-  if (!/^\d{1,4}$/.test(value)) return null;
-  const budget = Number(value);
-  return budget >= 0 && budget <= MAX_FALSE_POSITIVE_BUDGET ? budget : null;
+// Undefined means no caller policy. Null is a validation error.
+/** @returns {FprPolicy|null} */
+function parseFprPolicy(params) {
+  const values = ["level", "fpr", "false_positive_budget"].flatMap(
+    (key) => params.getAll(key).map((value) => ({ key, value })),
+  );
+  if (values.length === 0) return undefined;
+  if (values.length > 1) return null;
+  const { key, value } = values[0];
+  if (!/^\d+$/.test(value)) return null;
+  const n = Number(value);
+  if (key === "level") return n <= 9 ? { level: n } : null;
+  return n <= MAX_FALSE_POSITIVE_BUDGET ? n : null;
+}
+
+function workerPolicyURL(base, path, budget) {
+  const target = new URL(`${base}${path}`);
+  if (typeof budget === "number") target.searchParams.set("fpr", String(budget));
+  else if (budget !== undefined) target.searchParams.set("level", String(budget.level));
+  return target.toString();
+}
+
+function effectiveFpr(policy, recommendation, maximum) {
+  if (typeof policy === "number") return policy;
+  if (policy === undefined) return recommendation;
+  if (recommendation === 0) return 0;
+  if (policy.level >= 5) return Math.min(maximum, recommendation * (1 << (policy.level - 5)));
+  const shift = 5 - policy.level;
+  return Math.min(maximum, Math.max(1, (recommendation + (1 << (shift - 1))) >> shift));
+}
+
+// Estimated probability (0.00–1.00) that an analyzed artifact is hostile under
+// a 0.1% (1-in-1,000) reference base rate. Mirrors scan and prism.
+function hostileLikelihood(row) {
+  if (row.status !== "analyzed") return null;
+  if (row.label === "bad") return 1;
+  if (row.label === "good") return row.severity === "suspicious" ? null : 0;
+  if (row.label === "dual-use") return null;
+  if (row.severity_is_fixed === true) return null;
+  const level = row.fires_at;
+  if (!Number.isInteger(level)) return null;
+  if (level < 0) return row.uncorroborated_sighting ? null : 0;
+  const ld = Math.max(row.cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET, 1);
+  const pct = 100 / (1 + (level / 10000) * Math.sqrt(level / ld));
+  return Math.min(99, Math.max(1, Math.round(pct))) / 100;
 }
 
 // An absolute http(s) URL carrying no credentials. A URL is logged, sent to a
@@ -2065,12 +2099,13 @@ function v1DocumentBody(body, full = false) {
  * @returns {object}
  */
 function canonicalV1Row(row) {
-  return compactV1Row(normalizeV1Row(row));
+  const normalized = normalizeV1Row(row);
+  return compactV1Row(normalized);
 }
 
 /**
  * @param {string} body
- * @param {number} budget
+ * @param {FprPolicy} budget
  * @param {Locator|null} locator - a URL locator is echoed into each row
  * @param {boolean} [legacyCachedUnknown=false] - translate scan's old `unknown`
  * @returns {string|null} the body as the caller sees it, or null when it does not parse
@@ -2087,7 +2122,7 @@ function v1BudgetedBody(body, budget, locator, legacyCachedUnknown = false) {
       && (item.decision === "unknown" || item.status === "unknown")
       ? { ...item, status: "unanalyzed", decision: undefined }
       : item;
-    return compactV1Row(normalizeV1Row(normalized, budget));
+    return compactV1Row(normalizeV1Row(normalized, budget ?? { level: 5 }));
   };
   const rows = Array.isArray(row) ? row.map(normalizedRow) : normalizedRow(row);
   if (!locator || locator.type !== "url") return JSON.stringify(rows);
@@ -2097,7 +2132,7 @@ function v1BudgetedBody(body, budget, locator, legacyCachedUnknown = false) {
 
 /**
  * @param {unknown} row
- * @param {number|null} [budget=null] - null keeps the stored severity
+ * @param {FprPolicy|null} [budget=null] - null keeps the stored severity
  * @returns {unknown} a copy with `status` and `severity` settled; non-objects pass through
  */
 function normalizeV1Row(row, budget = null) {
@@ -2105,21 +2140,40 @@ function normalizeV1Row(row, budget = null) {
   const status = row.status || (row.decision === "allow" || row.decision === "block" ? "analyzed" : row.decision);
   const normalized = { ...row, status: status || "unknown" };
   delete normalized.decision;
+  delete normalized.effective_fpr;
+  if (normalized.cutoff == null && normalized.default_fpr != null) {
+    normalized.cutoff = normalized.default_fpr;
+  }
+  delete normalized.default_fpr;
   if (normalized.status !== "analyzed") {
     normalized.severity = "unknown";
-  } else if (Number.isInteger(normalized.fires_at) && budget !== null) {
+  } else {
     const level = normalized.fires_at;
-    const ceiling = Math.min(GRID_MAX_LEVEL, Math.max(SUSPICIOUS_CEILING_FLOOR, SUSPICIOUS_CEILING_MULTIPLE * budget));
-    if (level < 0) normalized.severity = "benign";
-    else if (level <= budget) normalized.severity = "hostile";
-    else if (level <= ceiling) normalized.severity = "suspicious";
-    else normalized.severity = "benign";
-  } else if (normalized.severity == null) {
-    normalized.severity = "unknown";
+    const measured = Number.isInteger(level);
+    if (budget !== null && (normalized.cutoff != null || measured || normalized.uncorroborated_sighting)) {
+      const recommendation = normalized.cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET;
+      const maximum = normalized.cutoff != null ? MAX_FALSE_POSITIVE_BUDGET : GRID_MAX_LEVEL;
+      const effective = effectiveFpr(budget, recommendation, maximum);
+      if (measured && normalized.severity_is_fixed !== true) {
+        const ceiling = Math.min(maximum, Math.max(SUSPICIOUS_CEILING_FLOOR, SUSPICIOUS_CEILING_MULTIPLE * effective));
+        if (level < 0) normalized.severity = "benign";
+        else if (level <= effective) normalized.severity = "hostile";
+        else if (level <= ceiling) normalized.severity = "suspicious";
+        else normalized.severity = "benign";
+      }
+    }
+    normalized.severity ??= "unknown";
+  }
+  if (normalized.status === "analyzed" && normalized.uncorroborated_sighting
+      && normalized.severity !== "hostile" && normalized.label == null) {
+    normalized.severity = "suspicious";
   }
   // A review that ruled the artifact dual-use is its severity at every
   // budget: no level says so, a person did, and the label says it here.
   if (normalized.status === "analyzed" && normalized.label === "dual-use") normalized.severity = "dual-use";
+  const likelihood = hostileLikelihood(normalized);
+  if (likelihood === null) delete normalized.likelihood;
+  else normalized.likelihood = likelihood;
   return normalized;
 }
 
@@ -2748,8 +2802,7 @@ function locatorsIn(body) {
  * @returns {Promise<Response>}
  */
 async function handleV1Analyze(request, env, ctx, url) {
-  const budgetRaw = url.searchParams.get("false_positive_budget");
-  const budget = parseFalsePositiveBudget(budgetRaw);
+  const budget = parseFprPolicy(url.searchParams);
   const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const full = url.searchParams.get("full") === "1";
   const named = oneLocator(url, { allowUploadUrl: true });
@@ -2821,7 +2874,7 @@ async function handleV1Analyze(request, env, ctx, url) {
     return v1Error(
       400,
       "invalid_false_positive_budget",
-      `false_positive_budget must be a whole number from 0 to 3000, not ${JSON.stringify(budgetRaw)}.`,
+      "Supply one policy parameter: level (0 to 9), fpr or false_positive_budget (0 to 32767).",
     );
   }
   if (minSchema === null) {
@@ -2872,6 +2925,8 @@ async function handleV1Analyze(request, env, ctx, url) {
   // It used to be a bypass, which meant the policy this service documents most
   // loudly — `follow=none`, the one the proxy recipe tells every caller to
   // send — was the one policy that could never hit a cache in either direction.
+  // Scan collects evidence at its configured operating point. The request
+  // budget only grades a compact reply. A full reply is canonical evidence.
   if (locator && !upload && !ctx.pin && !ctx.refresh) {
     const cache = await getCache(env);
     // Same ordering the lookup reads under: every policy wide enough to answer
@@ -3131,7 +3186,7 @@ async function v1Dispatch(env, ctx, job, pass) {
       // analysing either way, and the verdict is the one thing that stops the
       // next caller paying for the same run. The stream below reads it out on
       // its own clock; `ORPHAN_BUDGET_MS` is what bounds it.
-      upstream = await fetch(`${base}${path}`, {
+      upstream = await fetch(workerPolicyURL(base, path, budget), {
         method: "POST",
         headers: scanHeaders(env, ctx),
         body: bytes ?? stream,
@@ -3323,7 +3378,7 @@ async function v1Dispatch(env, ctx, job, pass) {
  * @returns {Promise<{body: ReadableStream, base: string}|null>}
  */
 async function v1Resume(env, ctx, job, tried) {
-  const { path, bytes, stream, upload, ids, locator, sizeHint } = job;
+  const { path, bytes, stream, upload, ids, locator, sizeHint, budget } = job;
   // An aborted request has nobody left to finish the analysis for, and every
   // fetch below would be made with a signal that is already tripped.
   if (clientAborted(ctx)) return null;
@@ -3350,7 +3405,7 @@ async function v1Resume(env, ctx, job, tried) {
     const worker = hostOf(base);
     let upstream;
     try {
-      upstream = await fetch(`${base}${path}`, {
+      upstream = await fetch(workerPolicyURL(base, path, budget), {
         method: "POST",
         headers: scanHeaders(env, ctx),
         body: bytes,
@@ -3428,7 +3483,7 @@ async function cacheV1Decision(env, ctx, origin, locator, decided, follow, canon
 // always did.
 /**
  * @param {ReadableStream} stream - the worker's NDJSON
- * @param {number} budget - false_positive_budget, applied to each decision
+ * @param {FprPolicy} budget - client's policy selection applied to each decision
  * @param {StreamMeta} meta
  * @param {((decision: string) => void)|null} [onDecision] - fires once, on the
  *   terminal frame, before the caller can cancel
@@ -3834,7 +3889,7 @@ function annotatedV1Stream(stream, budget, meta, onDecision = null, resume = nul
 
 /**
  * @param {string} line - one NDJSON frame, without its newline
- * @param {number} budget
+ * @param {FprPolicy} budget
  * @param {StreamMeta} meta
  * @param {Phase} phase - advanced in place
  * @returns {{lines: string[], decision: string|null, refused?: boolean, body?: boolean}}
@@ -3948,7 +4003,7 @@ function phaseCompletion(meta, phase, elapsed = phase.lastElapsed) {
 
 /**
  * @param {string} line
- * @param {number} budget
+ * @param {FprPolicy} budget
  * @param {Locator|null} locator
  * @returns {string}
  */
