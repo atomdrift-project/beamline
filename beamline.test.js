@@ -111,10 +111,9 @@ test("GET / serves the public API documentation", async () => {
   assert.doesNotMatch(body, /Beamline|Hopper|\bScan\b/, "no internal names");
   assert.match(body, /Find 0-day malware in the software supply chain/);
   assert.doesNotMatch(body, /class="hero-points"|class="facts"|id="use-cases"/);
-  assert.match(body, /false_positive_budget/);
+  assert.doesNotMatch(body, /false_positive_budget|fpr=/, "undocumented policy parameters");
   assert.match(body, /href="#false-positive-budget"/);
-  assert.match(body, /fpr=250/);
-  assert.match(body, /<code>false_positive_budget<\/code>/);
+  assert.match(body, /level=7/);
   assert.match(body, /Following references/);
   assert.match(body, /<code>\?follow=<\/code> controls/);
   assert.match(body, /href="https:\/\/sha256\.is\/api"/);
@@ -2985,6 +2984,8 @@ test("v1: a warm lookup resolves its preset from the stored bundle", async () =>
     for (const [suffix, severity] of [
       ["", "hostile"], ["&level=4", "suspicious"], ["&fpr=0", "benign"],
       ["&false_positive_budget=32767", "hostile"],
+      // A budget written against the old fixed 25 is read against the model's.
+      ["&false_positive_budget=25", "hostile"], ["&false_positive_budget=12", "suspicious"],
     ]) {
       const [status, row] = await ask(suffix);
       assert.equal(status, 200);

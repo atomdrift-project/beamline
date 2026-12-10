@@ -103,9 +103,9 @@ function docsContent(authRequired, origin, auth) {
       </section>
 
       <section id="false-positive-budget"><h2><a class="heading-link" href="#false-positive-budget">False-positive budget</a></h2>
-        <p>Use <code>level=0</code> through <code>level=9</code> for model-relative presets. Omit the parameter or use <code>level=5</code> for the model recommendation. Use <code>fpr</code> for an exact budget of 0–32767 false positives per 100 million benign files. The v1 API also accepts <code>false_positive_budget</code> as an alias for <code>fpr</code>.</p>
+        <p><code>level=0</code> through <code>level=9</code> sets your false-positive budget relative to the model's recommendation, halving or doubling per step. Omit it, or use <code>level=5</code>, for the recommendation.</p>
         <pre><code>GET /v1/lookup?purl=…&amp;level=4
-POST /v1/analyze?url=…&amp;fpr=250</code></pre>
+POST /v1/analyze?url=…&amp;level=7</code></pre>
         <p>When model policy is available, <code>cutoff</code> gives the bundle's recommended hostile cutoff and <code>likelihood</code> gives the estimated hostile probability (<code>0.0</code>–<code>1.0</code> at a 1-in-1,000 base rate). A legacy record defaults to 25. <code>fires_at</code> is the existing verdict marker, where <code>-1</code> means it never fires.</p>
       </section>
 
@@ -132,7 +132,7 @@ POST /v1/analyze?url=…&amp;fpr=250</code></pre>
 }</code></pre>
         <p>Empty fields are omitted.</p>
         <ul class="meanings">
-          <li><code>status: "analyzed"</code> — verdict is available; the requested FPR reclassifies measured evidence unless a review or assigned evidence fixes severity.</li>
+          <li><code>status: "analyzed"</code> — verdict is available; your budget reclassifies measured evidence unless a review or assigned evidence fixes severity.</li>
           <li><code>status: "unanalyzed"</code> — not analyzed yet; <code>severity</code> is <code>unknown</code>.</li>
           <li><code>status: "unavailable"</code> — API could not answer; <code>cause</code> is retryable for <code>saturated</code> or <code>mixed</code>, not for <code>unreachable</code> or <code>no_workers</code>.</li>
         </ul>

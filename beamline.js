@@ -1075,7 +1075,10 @@ const V1_KV_MAX_AGE = 90 * 24 * 60 * 60;
 // KV refuses anything shorter, so a misconfigured horizon must not turn every
 // write into a throw.
 const KV_MIN_TTL = 60;
-/** @typedef {number|{level: number}|undefined} FprPolicy */
+// `legacy` is `false_positive_budget`, written when 25 was every artifact's
+// recommendation: it is read relative to the model's, so 25 still means the
+// recommended budget and a record without one still gets exactly N.
+/** @typedef {number|{level: number}|{legacy: number}|undefined} FprPolicy */
 const DEFAULT_FALSE_POSITIVE_BUDGET = 25;
 // The wire supports unsigned 16-bit calibrated firing budgets.
 const MAX_FALSE_POSITIVE_BUDGET = 32767;
@@ -1101,7 +1104,7 @@ const GRID_MAX_LEVEL = 25000;
  * @returns {Promise<Response>}
  */
 async function handleV1Lookup(env, ctx, url) {
-  const budget = parseFprPolicy(url.searchParams);
+  const budget = parseFprPolicy(url.searchParams, ctx.rid);
   const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const purls = queryValues(url, "purl").map((value) => normalizePurl(value)).filter(Boolean);
   const urls = url.searchParams.getAll("url").map((value) => value.trim()).filter(Boolean);
@@ -1144,7 +1147,7 @@ async function handleV1Lookup(env, ctx, url) {
     return v1Error(
       400,
       "invalid_false_positive_budget",
-      "Supply one policy parameter: level (0 to 9), fpr or false_positive_budget (0 to 32767).",
+      "Supply one policy parameter: level, 0 to 9.",
     );
   }
   if (minSchema === null) {
@@ -1706,31 +1709,47 @@ function v1DecisionSha(body) {
   return typeof sha === "string" && SHA_RE.test(sha) ? sha : null;
 }
 
-// Undefined means no caller policy. Null is a validation error.
-/** @returns {FprPolicy|null} */
-function parseFprPolicy(params) {
+// Undefined means no caller policy. Null is a validation error. `fpr` and
+// `false_positive_budget` are undocumented but kept for existing callers, and
+// logged so their remaining use can be measured.
+/**
+ * @param {URLSearchParams} params
+ * @param {string} rid
+ * @returns {FprPolicy|null}
+ */
+function parseFprPolicy(params, rid) {
   const values = ["level", "fpr", "false_positive_budget"].flatMap(
     (key) => params.getAll(key).map((value) => ({ key, value })),
   );
   if (values.length === 0) return undefined;
   if (values.length > 1) return null;
   const { key, value } = values[0];
+  if (key !== "level") logLine("v1_policy_undocumented", { rid, key, value: value.slice(0, 16) });
   if (!/^\d+$/.test(value)) return null;
   const n = Number(value);
   if (key === "level") return n <= 9 ? { level: n } : null;
-  return n <= MAX_FALSE_POSITIVE_BUDGET ? n : null;
+  if (n > MAX_FALSE_POSITIVE_BUDGET) return null;
+  return key === "fpr" ? n : { legacy: n };
 }
 
 function workerPolicyURL(base, path, budget) {
   const target = new URL(`${base}${path}`);
   if (typeof budget === "number") target.searchParams.set("fpr", String(budget));
-  else if (budget !== undefined) target.searchParams.set("level", String(budget.level));
+  // A legacy budget is applied exactly on the way back; the worker gets the
+  // nearest preset.
+  else if (budget?.legacy !== undefined) {
+    const level = Math.round(5 + Math.log2(budget.legacy / DEFAULT_FALSE_POSITIVE_BUDGET));
+    target.searchParams.set("level", String(Math.min(9, Math.max(0, level))));
+  } else if (budget !== undefined) target.searchParams.set("level", String(budget.level));
   return target.toString();
 }
 
 function effectiveFpr(policy, recommendation, maximum) {
   if (typeof policy === "number") return policy;
   if (policy === undefined) return recommendation;
+  if (policy.legacy !== undefined) {
+    return Math.min(maximum, Math.round((recommendation * policy.legacy) / DEFAULT_FALSE_POSITIVE_BUDGET));
+  }
   if (recommendation === 0) return 0;
   if (policy.level >= 5) return Math.min(maximum, recommendation * (1 << (policy.level - 5)));
   const shift = 5 - policy.level;
@@ -2809,7 +2828,7 @@ function locatorsIn(body) {
  * @returns {Promise<Response>}
  */
 async function handleV1Analyze(request, env, ctx, url) {
-  const budget = parseFprPolicy(url.searchParams);
+  const budget = parseFprPolicy(url.searchParams, ctx.rid);
   const minSchema = parseMinSchema(url.searchParams.get("min_schema"));
   const full = url.searchParams.get("full") === "1";
   const named = oneLocator(url, { allowUploadUrl: true });
@@ -2881,7 +2900,7 @@ async function handleV1Analyze(request, env, ctx, url) {
     return v1Error(
       400,
       "invalid_false_positive_budget",
-      "Supply one policy parameter: level (0 to 9), fpr or false_positive_budget (0 to 32767).",
+      "Supply one policy parameter: level, 0 to 9.",
     );
   }
   if (minSchema === null) {

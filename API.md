@@ -322,21 +322,18 @@ presence.
 | `analyzed_at` | string | RFC 3339. When the analysis ran. |
 | `schema` | int | Version of this shape; see [schema and min_schema](#schema-and-min_schema). |
 
-### Model presets and exact FPR
+### False-positive budget
 
-Both lookup and analyze accept one policy parameter.
+`level` sets how many false positives per 100 million benign files you accept,
+relative to the model's recommendation. Pass it to either route.
 
-| Parameter | Meaning |
+| `level` | budget |
 | --- | --- |
-| Omitted or `level=5` | The model's recommended budget |
-| `level=0` through `level=9` | Preset relative to the model's recommendation, halving/doubling per step (`default_fpr * 2^(level - 5)`) |
-| `fpr=N` | Exact budget per 100 million benign files, 0 through 32767 (`fpr=0` targets 0.5 per 100M) |
-| `false_positive_budget=N` | Deprecated v1 spelling of the same exact budget |
+| Omitted or `5` | The model's recommendation. |
+| `0`–`9` | Halves or doubles per step: `cutoff * 2^(level - 5)`. |
 
-For example, with a recommendation of 3000, preset 4 resolves to 1500.
-Presets are rounded to a whole budget, floored at 1 when positive, and capped
-at 32767. A legacy record without model policy uses a recommendation of 25.
-Conflicting or repeated policy parameters return 400.
+With a recommendation of 3000, `level=4` is 1500. Budgets round to a whole
+number, at least 1 and at most 32767. A record without `cutoff` uses 25.
 
 A result under model policy carries `cutoff` and `likelihood`; in a batch, each
 row uses its own. The budget changes how a verdict reads, not what the analysis
@@ -455,7 +452,7 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `invalid_url` | 400 | Not an absolute `http` or `https` URL (or `ftp`/`scp`/`sftp`/`tcp` with uploaded bytes), or one carrying credentials. |
 | `invalid_sha256` | 400 | Not 64 hexadecimal characters. |
 | `invalid_follow_policy` | 400 | Unknown, empty, or contradictory `follow` selection. |
-| `invalid_false_positive_budget` | 400 | Invalid, repeated or conflicting policy parameters. |
+| `invalid_false_positive_budget` | 400 | `level` is not 0–9, or is repeated. |
 | `invalid_min_schema` | 400 | Not a whole number. |
 | `too_many_packages` | 413 | Over 50 in one request. Use several requests. |
 | `artifact_too_large` | 413 | Over the 100 MiB upload cap, or over 16 MiB without a `Content-Length`. |
