@@ -1082,12 +1082,14 @@ const KV_MIN_TTL = 60;
 const DEFAULT_FALSE_POSITIVE_BUDGET = 25;
 // The wire supports unsigned 16-bit calibrated firing budgets.
 const MAX_FALSE_POSITIVE_BUDGET = 32767;
-// Scan's suspicious band: a level above the budget but within a hundred times
-// it, never below L500 nor past the grid's L25000. The default budget of 25
-// reviews through L2500. Mirrors scan's `model::suspicious_ceiling`, which
-// postdoc applies to the same rows.
+// Scan's suspicious band: a level above the budget but within 32 times it,
+// never below L500 nor past the grid's top. The default budget of 25 reviews
+// through L800. Mirrors scan's `model::suspicious_ceiling`, which postdoc
+// applies to the same rows.
 const SUSPICIOUS_CEILING_FLOOR = 500;
-const SUSPICIOUS_CEILING_MULTIPLE = 100;
+// The band's one knob: a virtual preset five rungs past the budget, as
+// `level=10` is past the recommended `level=5`. Mid-band placement follows it.
+const SUSPICIOUS_CEILING_MULTIPLE = 32;
 const GRID_MAX_LEVEL = 25000;
 
 /**
@@ -1106,11 +1108,23 @@ function band(level, budget, maximum) {
   return level <= ceiling ? "suspicious" : "benign";
 }
 
-// The middle of the suspicious band at the recommendation: 10 × cutoff, 3.3
-// presets from either edge. Where a grade with no measured level lands. Mirrors
-// scan's `model::suspicious_midpoint`.
-const suspiciousMidpoint = (cutoff) =>
-  Math.min(MAX_FALSE_POSITIVE_BUDGET, 10 * Math.max(cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET, 1));
+/**
+ * The level `fraction` of the way, geometrically, across the suspicious band at
+ * the recommendation: 0 just past the hostile line, 0.5 mid-band, 1 its
+ * ceiling. Where a grade with no measured level lands. Mirrors scan's
+ * `model::suspicious_level`.
+ *
+ * @param {number|null|undefined} cutoff
+ * @param {number} fraction
+ * @returns {number}
+ */
+function suspiciousLevel(cutoff, fraction) {
+  const base = cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET;
+  const floor = base + 1;
+  const ceiling = Math.min(MAX_FALSE_POSITIVE_BUDGET, Math.max(SUSPICIOUS_CEILING_FLOOR, SUSPICIOUS_CEILING_MULTIPLE * base));
+  if (floor >= ceiling) return ceiling;
+  return Math.min(ceiling, Math.max(floor, Math.round(floor * (ceiling / floor) ** fraction)));
+}
 
 // GET /v1/lookup — what we know, at the caller's budget. Never analyzes.
 //
@@ -2193,10 +2207,10 @@ function normalizeV1Row(row, budget = null) {
     const level = normalized.fires_at;
     if (normalized.severity_is_fixed === true && ["benign", "suspicious", "hostile"].includes(normalized.severity)
         && !(Number.isInteger(level) && band(level, recommendation, maximum) === normalized.severity)) {
-      normalized.fires_at = { hostile: 0, benign: -1, suspicious: suspiciousMidpoint(normalized.cutoff) }[normalized.severity];
+      normalized.fires_at = { hostile: 0, benign: -1, suspicious: suspiciousLevel(normalized.cutoff, 0.5) }[normalized.severity];
     }
     if (normalized.uncorroborated_sighting === true && normalized.label == null) {
-      const mid = suspiciousMidpoint(normalized.cutoff);
+      const mid = suspiciousLevel(normalized.cutoff, 0.5);
       if (!(Number.isInteger(level) && level >= 0 && level <= mid)) normalized.fires_at = mid;
     }
   }

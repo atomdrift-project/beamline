@@ -2905,10 +2905,11 @@ test("v1: the suspicious band scales with the budget", async () => {
     return (await res.json()).severity;
   };
   try {
-    assert.equal(await ask(2500, 25), "suspicious");
-    assert.equal(await ask(2501, 25), "benign", "the old flat L3000 ceiling");
+    // 32 × the budget: the default reviews through L800.
+    assert.equal(await ask(800, 25), "suspicious");
+    assert.equal(await ask(801, 25), "benign");
     assert.equal(await ask(400, 1), "suspicious", "the band never narrows below L500");
-    assert.equal(await ask(2501, 30), "suspicious");
+    assert.equal(await ask(801, 30), "suspicious", "a looser budget reviews further");
   } finally {
     await scan.close();
   }
@@ -3003,9 +3004,9 @@ test("v1: a warm lookup resolves its preset from the stored bundle", async () =>
 });
 
 // Workers and cache entries that predate rescorable levels sent a grade as a
-// flag. Beamline turns it into the level a client rescores — mid-band, 10 ×
-// cutoff — so every budget reads it the way it reads a measured level there,
-// and the flag never reaches a client.
+// flag. Beamline turns it into the level a client rescores — mid-band at the
+// recommendation, 9916 at a cutoff of 3000 — so every budget reads it the way
+// it reads a measured level there, and the flag never reaches a client.
 for (const [name, old] of [
   ["an assigned grade", { severity: "suspicious", severity_is_fixed: true, fires_at: 100, findings: [] }],
   ["an uncorroborated sighting", {
@@ -3030,9 +3031,9 @@ for (const [name, old] of [
         await ctx.flush();
         assert.equal(res.status, 200);
         const row = await res.json();
-        assert.equal(row.fires_at, 30000);
+        assert.equal(row.fires_at, 9916);
         assert.equal(row.severity, severity, suffix || "default budget");
-        assert.equal(row.likelihood, 0.1);
+        assert.equal(row.likelihood, 0.36);
         assert.equal(Object.hasOwn(row, "severity_is_fixed"), false);
         assert.equal(Object.hasOwn(row, "uncorroborated_sighting"), false);
       }

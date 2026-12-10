@@ -347,13 +347,14 @@ answer at any budget without asking again:
 budget   = cutoff * 2^(level - 5)            cutoff defaults to 25
 severity = fires_at < 0                       → benign
            fires_at <= budget                 → hostile
-           fires_at <= min(32767, max(500, 100 * budget)) → suspicious
+           fires_at <= min(32767, max(500, 32 * budget))  → suspicious
            otherwise                          → benign
 ```
 
 Every verdict is a level, including grades nothing measured: a conviction is
-`0`, a clearing `-1`, and a suspicious grade sits mid-band at `10 * cutoff`,
-which reads `suspicious` from `level=2` through `level=8`. The one exception is
+`0`, a clearing `-1`, and a suspicious grade sits mid-band: the geometric
+middle of the suspicious range at `cutoff` (144 at a cutoff of 25, 9916 at
+3000). The one exception is
 a `dual-use` label, below.
 
 ### label
