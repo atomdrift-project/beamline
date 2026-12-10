@@ -1090,6 +1090,28 @@ const SUSPICIOUS_CEILING_FLOOR = 500;
 const SUSPICIOUS_CEILING_MULTIPLE = 100;
 const GRID_MAX_LEVEL = 25000;
 
+/**
+ * The severity `level` reads as at `budget`. The one rule every rescoring
+ * client applies, and the only one: the response carries nothing else.
+ *
+ * @param {number} level - an integer `fires_at`
+ * @param {number} budget
+ * @param {number} maximum - the grid's top
+ * @returns {"benign"|"suspicious"|"hostile"}
+ */
+function band(level, budget, maximum) {
+  if (level < 0) return "benign";
+  if (level <= budget) return "hostile";
+  const ceiling = Math.min(maximum, Math.max(SUSPICIOUS_CEILING_FLOOR, SUSPICIOUS_CEILING_MULTIPLE * budget));
+  return level <= ceiling ? "suspicious" : "benign";
+}
+
+// The middle of the suspicious band at the recommendation: 10 × cutoff, 3.3
+// presets from either edge. Where a grade with no measured level lands. Mirrors
+// scan's `model::suspicious_midpoint`.
+const suspiciousMidpoint = (cutoff) =>
+  Math.min(MAX_FALSE_POSITIVE_BUDGET, 10 * Math.max(cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET, 1));
+
 // GET /v1/lookup — what we know, at the caller's budget. Never analyzes.
 //
 // Beamline's whole job here is the edge: authenticate, cache, and pick a worker.
@@ -1761,12 +1783,10 @@ function effectiveFpr(policy, recommendation, maximum) {
 function hostileLikelihood(row) {
   if (row.status !== "analyzed") return null;
   if (row.label === "bad") return 1;
-  if (row.label === "good") return row.severity === "suspicious" ? null : 0;
-  if (row.label === "dual-use") return null;
-  if (row.severity_is_fixed === true) return null;
+  // Read off the level a client rescores, so the two never disagree.
   const level = row.fires_at;
   if (!Number.isInteger(level)) return null;
-  if (level < 0) return row.uncorroborated_sighting ? null : 0;
+  if (level < 0) return 0;
   const ld = Math.max(row.cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET, 1);
   const pct = 100 / (1 + (level / 10000) * Math.sqrt(level / ld));
   return Math.min(99, Math.max(1, Math.round(pct))) / 100;
@@ -2164,28 +2184,31 @@ function normalizeV1Row(row, budget = null) {
     normalized.cutoff = normalized.default_fpr;
   }
   delete normalized.default_fpr;
+  const recommendation = normalized.cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET;
+  const maximum = normalized.cutoff != null ? MAX_FALSE_POSITIVE_BUDGET : GRID_MAX_LEVEL;
+  if (normalized.status === "analyzed") {
+    // Rows from workers and cache entries that predate rescorable levels carry
+    // their grade as a flag. Turned into the level a client rescores, the way
+    // scan's `decision` now writes it, and dropped.
+    const level = normalized.fires_at;
+    if (normalized.severity_is_fixed === true && ["benign", "suspicious", "hostile"].includes(normalized.severity)
+        && !(Number.isInteger(level) && band(level, recommendation, maximum) === normalized.severity)) {
+      normalized.fires_at = { hostile: 0, benign: -1, suspicious: suspiciousMidpoint(normalized.cutoff) }[normalized.severity];
+    }
+    if (normalized.uncorroborated_sighting === true && normalized.label == null) {
+      const mid = suspiciousMidpoint(normalized.cutoff);
+      if (!(Number.isInteger(level) && level >= 0 && level <= mid)) normalized.fires_at = mid;
+    }
+  }
+  delete normalized.severity_is_fixed;
+  delete normalized.uncorroborated_sighting;
   if (normalized.status !== "analyzed") {
     normalized.severity = "unknown";
   } else {
-    const level = normalized.fires_at;
-    const measured = Number.isInteger(level);
-    if (budget !== null && (normalized.cutoff != null || measured || normalized.uncorroborated_sighting)) {
-      const recommendation = normalized.cutoff ?? DEFAULT_FALSE_POSITIVE_BUDGET;
-      const maximum = normalized.cutoff != null ? MAX_FALSE_POSITIVE_BUDGET : GRID_MAX_LEVEL;
-      const effective = effectiveFpr(budget, recommendation, maximum);
-      if (measured && normalized.severity_is_fixed !== true) {
-        const ceiling = Math.min(maximum, Math.max(SUSPICIOUS_CEILING_FLOOR, SUSPICIOUS_CEILING_MULTIPLE * effective));
-        if (level < 0) normalized.severity = "benign";
-        else if (level <= effective) normalized.severity = "hostile";
-        else if (level <= ceiling) normalized.severity = "suspicious";
-        else normalized.severity = "benign";
-      }
+    if (budget !== null && Number.isInteger(normalized.fires_at)) {
+      normalized.severity = band(normalized.fires_at, effectiveFpr(budget, recommendation, maximum), maximum);
     }
     normalized.severity ??= "unknown";
-  }
-  if (normalized.status === "analyzed" && normalized.uncorroborated_sighting
-      && normalized.severity !== "hostile" && normalized.label == null) {
-    normalized.severity = "suspicious";
   }
   // A review that ruled the artifact dual-use is its severity at every
   // budget: no level says so, a person did, and the label says it here.
@@ -2193,13 +2216,6 @@ function normalizeV1Row(row, budget = null) {
   const likelihood = hostileLikelihood(normalized);
   if (likelihood === null) delete normalized.likelihood;
   else normalized.likelihood = likelihood;
-  // Internal re-leveling hints stay in the cached canonical document
-  // (budget === null) so warm requests with different budgets still honor them,
-  // and are stripped from client responses once severity and likelihood are settled.
-  if (budget !== null) {
-    delete normalized.severity_is_fixed;
-    delete normalized.uncorroborated_sighting;
-  }
   return normalized;
 }
 

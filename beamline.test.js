@@ -3002,69 +3002,46 @@ test("v1: a warm lookup resolves its preset from the stored bundle", async () =>
   }
 });
 
-test("v1: an assigned grade survives a cold lookup and a warm FPR override", async () => {
-  let asks = 0;
-  const scan = await mockBackend({ v1: () => {
-    asks += 1;
-    return {
-      decision: "allow", purl: "pkg:npm/floor-example@1.0.0", severity: "suspicious",
-      severity_is_fixed: true, cutoff: 3000,
-      fires_at: 100, findings: [],
-    };
-  } });
-  const env = testEnv(DEAD, { SCAN_URL: scan.url });
-  try {
-    for (const suffix of ["&fpr=0", "", "&fpr=32767"]) {
-      const ctx = waitCtx();
-      const res = await handle(
-        new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Ffloor-example%401.0.0${suffix}`),
-        env, ctx.ctx,
-      );
-      await ctx.flush();
-      assert.equal(res.status, 200);
-      const row = await res.json();
-      assert.equal(row.severity, "suspicious");
-      assert.equal(row.cutoff, 3000);
-      assert.equal(row.likelihood, undefined);
-      assert.equal(Object.hasOwn(row, "severity_is_fixed"), false);
+// Workers and cache entries that predate rescorable levels sent a grade as a
+// flag. Beamline turns it into the level a client rescores — mid-band, 10 ×
+// cutoff — so every budget reads it the way it reads a measured level there,
+// and the flag never reaches a client.
+for (const [name, old] of [
+  ["an assigned grade", { severity: "suspicious", severity_is_fixed: true, fires_at: 100, findings: [] }],
+  ["an uncorroborated sighting", {
+    severity: "suspicious", uncorroborated_sighting: true, fires_at: -1,
+    findings: [{ id: "intel/feed/malicious", crit: 4 }],
+  }],
+]) {
+  test(`v1: ${name} from an older worker becomes a level every budget rescores`, async () => {
+    let asks = 0;
+    const scan = await mockBackend({ v1: () => {
+      asks += 1;
+      return { decision: "allow", purl: "pkg:npm/flagged@1.0.0", cutoff: 3000, ...old };
+    } });
+    const env = testEnv(DEAD, { SCAN_URL: scan.url });
+    try {
+      for (const [suffix, severity] of [["&fpr=0", "benign"], ["", "suspicious"], ["&fpr=32767", "hostile"]]) {
+        const ctx = waitCtx();
+        const res = await handle(
+          new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Fflagged%401.0.0${suffix}`),
+          env, ctx.ctx,
+        );
+        await ctx.flush();
+        assert.equal(res.status, 200);
+        const row = await res.json();
+        assert.equal(row.fires_at, 30000);
+        assert.equal(row.severity, severity, suffix || "default budget");
+        assert.equal(row.likelihood, 0.1);
+        assert.equal(Object.hasOwn(row, "severity_is_fixed"), false);
+        assert.equal(Object.hasOwn(row, "uncorroborated_sighting"), false);
+      }
+      assert.equal(asks, 1);
+    } finally {
+      await scan.close();
     }
-    assert.equal(asks, 1);
-  } finally {
-    await scan.close();
-  }
-});
-
-test("v1: an uncorroborated sighting survives a cold lookup and a warm FPR override without leaking the flag", async () => {
-  let asks = 0;
-  const scan = await mockBackend({ v1: () => {
-    asks += 1;
-    return {
-      decision: "allow", purl: "pkg:npm/sighting-example@1.0.0", severity: "suspicious",
-      uncorroborated_sighting: true, cutoff: 3000,
-      fires_at: -1, findings: [{ id: "intel/feed/malicious", crit: 4 }],
-    };
-  } });
-  const env = testEnv(DEAD, { SCAN_URL: scan.url });
-  try {
-    for (const suffix of ["&fpr=0", "", "&fpr=32767"]) {
-      const ctx = waitCtx();
-      const res = await handle(
-        new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Fsighting-example%401.0.0${suffix}`),
-        env, ctx.ctx,
-      );
-      await ctx.flush();
-      assert.equal(res.status, 200);
-      const row = await res.json();
-      assert.equal(row.severity, "suspicious");
-      assert.equal(row.cutoff, 3000);
-      assert.equal(row.likelihood, undefined);
-      assert.equal(Object.hasOwn(row, "uncorroborated_sighting"), false);
-    }
-    assert.equal(asks, 1);
-  } finally {
-    await scan.close();
-  }
-});
+  });
+}
 
 test("v1: KV is L1 behind Cache API and still applies the budget", async () => {
   let reads = 0;

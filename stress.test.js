@@ -213,6 +213,7 @@ test("v1 check: model policy fields are type- and range-checked", () => {
   assert.deepEqual(_test.checkV1(200, { ...base, likelihood: 0 }, "pkg:npm/fine@1.0.0"), []);
   assert.deepEqual(_test.checkV1(200, { ...base, likelihood: 1.5 }, "pkg:npm/fine@1.0.0"), ["v1 likelihood 1.5"]);
   assert.deepEqual(_test.checkV1(200, { ...base, cutoff: -1 }, "pkg:npm/fine@1.0.0"), ["v1 cutoff -1"]);
+  // A grade travels as a level a client rescores, never as a flag.
   assert.deepEqual(_test.checkV1(200, { ...base, severity_is_fixed: true }, "pkg:npm/fine@1.0.0"), [
     "v1 unexpected severity_is_fixed",
   ]);

@@ -309,8 +309,8 @@ presence.
 | `url` | string | The exact URL, as sent. |
 | `sha256` | string | Digest of the exact bytes analyzed. |
 | `severity` | string | `benign`, `suspicious`, `hostile`, `dual-use`, or `unknown`. |
-| `fires_at` | int | Merged verdict marker, which can be assigned. Lower is worse. |
-| `likelihood` | number | Estimated probability (`0.0`–`1.0`) the artifact is hostile at a 1-in-1,000 base rate; `0.0` for clean/cleared, `1.0` for confirmed bad, omitted when unmeasured or fixed. |
+| `fires_at` | int | The level severity is read from; lower is worse, `-1` never fires. See [Rescoring](#rescoring). |
+| `likelihood` | number | Estimated probability (`0.0`–`1.0`) the artifact is hostile at a 1-in-1,000 base rate, read from `fires_at`. `1.0` for confirmed bad; omitted without a level. |
 | `cutoff` | int | Model's recommended hostile cutoff (per 100M benign files), when known. |
 | `reason` | string | One sentence from the analysis. |
 | `label` | string | A person's ruling on these exact bytes: `good`, `bad`, or `dual-use`. |
@@ -335,13 +335,26 @@ relative to the model's recommendation. Pass it to either route.
 With a recommendation of 3000, `level=4` is 1500. Budgets round to a whole
 number, at least 1 and at most 32767. A record without `cutoff` uses 25.
 
-A result under model policy carries `cutoff` and `likelihood`; in a batch, each
-row uses its own. The budget changes how a verdict reads, not what the analysis
-collects.
+The budget changes how a verdict reads, not what the analysis collects. In a
+batch, each row uses its own `cutoff`.
 
-`fires_at` of `-1` never fires. At or below the budget it reads `hostile`; above
-it, through `min(32767, max(500, 100 * budget))`, `suspicious`; beyond that,
-`benign`. A review or assigned evidence fixes severity at every budget.
+### Rescoring
+
+`severity` is `fires_at` read at your budget. Apply the same rule to rescore an
+answer at any budget without asking again:
+
+```
+budget   = cutoff * 2^(level - 5)            cutoff defaults to 25
+severity = fires_at < 0                       → benign
+           fires_at <= budget                 → hostile
+           fires_at <= min(32767, max(500, 100 * budget)) → suspicious
+           otherwise                          → benign
+```
+
+Every verdict is a level, including grades nothing measured: a conviction is
+`0`, a clearing `-1`, and a suspicious grade sits mid-band at `10 * cutoff`,
+which reads `suspicious` from `level=2` through `level=8`. The one exception is
+a `dual-use` label, below.
 
 ### label
 
