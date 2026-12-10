@@ -2174,6 +2174,13 @@ function normalizeV1Row(row, budget = null) {
   const likelihood = hostileLikelihood(normalized);
   if (likelihood === null) delete normalized.likelihood;
   else normalized.likelihood = likelihood;
+  // Internal re-leveling hints stay in the cached canonical document
+  // (budget === null) so warm requests with different budgets still honor them,
+  // and are stripped from client responses once severity and likelihood are settled.
+  if (budget !== null) {
+    delete normalized.severity_is_fixed;
+    delete normalized.uncorroborated_sighting;
+  }
   return normalized;
 }
 

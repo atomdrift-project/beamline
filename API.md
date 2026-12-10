@@ -311,8 +311,6 @@ presence.
 | `fires_at` | int | Merged verdict marker, which can be assigned. Lower is worse. |
 | `likelihood` | number | Estimated probability (`0.0`–`1.0`) the artifact is hostile at a 1-in-1,000 base rate; `0.0` for clean/cleared, `1.0` for confirmed bad, omitted when unmeasured or fixed. |
 | `cutoff` | int | Model's recommended hostile cutoff (per 100M benign files), when known. |
-| `severity_is_fixed` | bool | Present and true when assigned evidence or a review fixes severity independently of FPR. |
-| `uncorroborated_sighting` | bool | Present and true when an uncorroborated threat-feed sighting raises severity to `suspicious`. |
 | `reason` | string | One sentence from the analysis. |
 | `label` | string | A person's ruling on these exact bytes: `good`, `bad`, or `dual-use`. |
 | `cause` | string | Why Beamline could not answer. Only on `unavailable`. |

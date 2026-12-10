@@ -539,7 +539,7 @@ async function gunzip(u8) {
 // rather than a variation.
 const V1_FIELDS = new Set([
   "status", "purl", "url", "sha256", "severity", "fires_at", "likelihood", "cutoff",
-  "severity_is_fixed", "uncorroborated_sighting", "reason", "label", "findings",
+  "reason", "label", "findings",
   "engine_version", "traits_version", "traits_at", "analyzed_at", "cause", "schema",
 ]);
 const V1_STATUSES = new Set(["analyzed", "unanalyzed", "unavailable"]);
@@ -587,12 +587,6 @@ function checkV1(status, body, askedPurl) {
     }
     if (body.cutoff != null && (!Number.isInteger(body.cutoff) || body.cutoff < 0)) {
       issues.push(`v1 cutoff ${JSON.stringify(body.cutoff)}`);
-    }
-    if (body.severity_is_fixed != null && typeof body.severity_is_fixed !== "boolean") {
-      issues.push(`v1 severity_is_fixed ${JSON.stringify(body.severity_is_fixed)}`);
-    }
-    if (body.uncorroborated_sighting != null && typeof body.uncorroborated_sighting !== "boolean") {
-      issues.push(`v1 uncorroborated_sighting ${JSON.stringify(body.uncorroborated_sighting)}`);
     }
     // Clean results commonly omit a null reason; a severity that asks a caller
     // to act must explain why it crossed that threshold. A review's label or an

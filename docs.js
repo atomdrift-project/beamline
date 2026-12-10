@@ -131,7 +131,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
 }</code></pre>
         <p>Empty fields are omitted.</p>
         <ul class="meanings">
-          <li><code>status: "analyzed"</code> — verdict is available; the requested FPR reclassifies measured evidence, except when <code>severity_is_fixed</code> is true.</li>
+          <li><code>status: "analyzed"</code> — verdict is available; the requested FPR reclassifies measured evidence unless a review or assigned evidence fixes severity.</li>
           <li><code>status: "unanalyzed"</code> — not analyzed yet; <code>severity</code> is <code>unknown</code>.</li>
           <li><code>status: "unavailable"</code> — API could not answer; <code>cause</code> is retryable for <code>saturated</code> or <code>mixed</code>, not for <code>unreachable</code> or <code>no_workers</code>.</li>
         </ul>

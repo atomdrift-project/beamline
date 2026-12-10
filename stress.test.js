@@ -197,7 +197,7 @@ test("v1 check: a well-formed decision passes", () => {
     analyzed_at: "2026-08-01T00:00:00Z",
   };
   assert.deepEqual(_test.checkV1(200, ok, "pkg:npm/evil@1.0.0"), []);
-  const fixed = { ...ok, severity_is_fixed: true };
+  const fixed = { ...ok };
   delete fixed.likelihood;
   assert.deepEqual(_test.checkV1(200, fixed, "pkg:npm/evil@1.0.0"), []);
 });
@@ -213,16 +213,15 @@ test("v1 check: model policy fields are type- and range-checked", () => {
   assert.deepEqual(_test.checkV1(200, { ...base, likelihood: 0 }, "pkg:npm/fine@1.0.0"), []);
   assert.deepEqual(_test.checkV1(200, { ...base, likelihood: 1.5 }, "pkg:npm/fine@1.0.0"), ["v1 likelihood 1.5"]);
   assert.deepEqual(_test.checkV1(200, { ...base, cutoff: -1 }, "pkg:npm/fine@1.0.0"), ["v1 cutoff -1"]);
-  assert.deepEqual(_test.checkV1(200, { ...base, severity_is_fixed: "yes" }, "pkg:npm/fine@1.0.0"), [
-    'v1 severity_is_fixed "yes"',
+  assert.deepEqual(_test.checkV1(200, { ...base, severity_is_fixed: true }, "pkg:npm/fine@1.0.0"), [
+    "v1 unexpected severity_is_fixed",
   ]);
-  assert.deepEqual(_test.checkV1(200, { ...base, uncorroborated_sighting: "yes" }, "pkg:npm/fine@1.0.0"), [
-    'v1 uncorroborated_sighting "yes"',
+  assert.deepEqual(_test.checkV1(200, { ...base, uncorroborated_sighting: true }, "pkg:npm/fine@1.0.0"), [
+    "v1 unexpected uncorroborated_sighting",
   ]);
   const sighting = {
     ...base,
     severity: "suspicious",
-    uncorroborated_sighting: true,
     findings: [{ id: "intel/feed/malicious", crit: 4, desc: "Cited as malicious by one threat intelligence feed." }],
   };
   assert.deepEqual(_test.checkV1(200, sighting, "pkg:npm/fine@1.0.0"), []);

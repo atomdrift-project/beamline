@@ -3025,6 +3025,39 @@ test("v1: an assigned grade survives a cold lookup and a warm FPR override", asy
       assert.equal(row.severity, "suspicious");
       assert.equal(row.cutoff, 3000);
       assert.equal(row.likelihood, undefined);
+      assert.equal(Object.hasOwn(row, "severity_is_fixed"), false);
+    }
+    assert.equal(asks, 1);
+  } finally {
+    await scan.close();
+  }
+});
+
+test("v1: an uncorroborated sighting survives a cold lookup and a warm FPR override without leaking the flag", async () => {
+  let asks = 0;
+  const scan = await mockBackend({ v1: () => {
+    asks += 1;
+    return {
+      decision: "allow", purl: "pkg:npm/sighting-example@1.0.0", severity: "suspicious",
+      uncorroborated_sighting: true, cutoff: 3000,
+      fires_at: -1, findings: [{ id: "intel/feed/malicious", crit: 4 }],
+    };
+  } });
+  const env = testEnv(DEAD, { SCAN_URL: scan.url });
+  try {
+    for (const suffix of ["&fpr=0", "", "&fpr=32767"]) {
+      const ctx = waitCtx();
+      const res = await handle(
+        new Request(`http://beamline/v1/lookup?purl=pkg%3Anpm%2Fsighting-example%401.0.0${suffix}`),
+        env, ctx.ctx,
+      );
+      await ctx.flush();
+      assert.equal(res.status, 200);
+      const row = await res.json();
+      assert.equal(row.severity, "suspicious");
+      assert.equal(row.cutoff, 3000);
+      assert.equal(row.likelihood, undefined);
+      assert.equal(Object.hasOwn(row, "uncorroborated_sighting"), false);
     }
     assert.equal(asks, 1);
   } finally {
