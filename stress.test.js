@@ -189,12 +189,43 @@ test("v1 check: a well-formed decision passes", () => {
     sha256: "a".repeat(64),
     severity: "hostile",
     fires_at: 3,
+    likelihood: 0.99,
+    cutoff: 3000,
     reason: "Reverse shell in postinstall.",
     findings: [{ id: "objectives/c2/backdoor", crit: 5 }],
     engine_version: "2.8.0",
     analyzed_at: "2026-08-01T00:00:00Z",
   };
   assert.deepEqual(_test.checkV1(200, ok, "pkg:npm/evil@1.0.0"), []);
+  const fixed = { ...ok, severity_is_fixed: true };
+  delete fixed.likelihood;
+  assert.deepEqual(_test.checkV1(200, fixed, "pkg:npm/evil@1.0.0"), []);
+});
+
+test("v1 check: model policy fields are type- and range-checked", () => {
+  const base = {
+    status: "analyzed",
+    purl: "pkg:npm/fine@1.0.0",
+    severity: "benign",
+    fires_at: -1,
+    findings: [],
+  };
+  assert.deepEqual(_test.checkV1(200, { ...base, likelihood: 0 }, "pkg:npm/fine@1.0.0"), []);
+  assert.deepEqual(_test.checkV1(200, { ...base, likelihood: 1.5 }, "pkg:npm/fine@1.0.0"), ["v1 likelihood 1.5"]);
+  assert.deepEqual(_test.checkV1(200, { ...base, cutoff: -1 }, "pkg:npm/fine@1.0.0"), ["v1 cutoff -1"]);
+  assert.deepEqual(_test.checkV1(200, { ...base, severity_is_fixed: "yes" }, "pkg:npm/fine@1.0.0"), [
+    'v1 severity_is_fixed "yes"',
+  ]);
+  assert.deepEqual(_test.checkV1(200, { ...base, uncorroborated_sighting: "yes" }, "pkg:npm/fine@1.0.0"), [
+    'v1 uncorroborated_sighting "yes"',
+  ]);
+  const sighting = {
+    ...base,
+    severity: "suspicious",
+    uncorroborated_sighting: true,
+    findings: [{ id: "intel/feed/malicious", crit: 4, desc: "Cited as malicious by one threat intelligence feed." }],
+  };
+  assert.deepEqual(_test.checkV1(200, sighting, "pkg:npm/fine@1.0.0"), []);
 });
 
 test("v1 check: a suspicious assessment must explain itself", () => {
@@ -235,6 +266,7 @@ test("v1 check: an outage may not carry evidence", () => {
     sha256: null,
     severity: "benign",
     fires_at: -1,
+    likelihood: 0,
     reason: null,
     findings: [{ id: "x", crit: 4 }],
     engine_version: null,
@@ -242,6 +274,7 @@ test("v1 check: an outage may not carry evidence", () => {
   };
   const issues = _test.checkV1(200, leaky, "pkg:npm/x@1.0.0");
   assert.ok(issues.some((i) => i.includes("fires_at")), issues.join("; "));
+  assert.ok(issues.some((i) => i.includes("likelihood")), issues.join("; "));
   assert.ok(issues.some((i) => i.includes("severity")), issues.join("; "));
   assert.ok(issues.some((i) => i.includes("findings")), issues.join("; "));
 });

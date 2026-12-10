@@ -538,7 +538,8 @@ async function gunzip(u8) {
 // that the shape never moves, so a field appearing or vanishing is a defect
 // rather than a variation.
 const V1_FIELDS = new Set([
-  "status", "purl", "url", "sha256", "severity", "fires_at", "reason", "label", "findings",
+  "status", "purl", "url", "sha256", "severity", "fires_at", "likelihood", "cutoff",
+  "severity_is_fixed", "uncorroborated_sighting", "reason", "label", "findings",
   "engine_version", "traits_version", "traits_at", "analyzed_at", "cause", "schema",
 ]);
 const V1_STATUSES = new Set(["analyzed", "unanalyzed", "unavailable"]);
@@ -569,6 +570,7 @@ function checkV1(status, body, askedPurl) {
   // evidence about a package.
   if (body.status !== "analyzed") {
     if (body.fires_at != null) issues.push(`${body.status} carried fires_at=${body.fires_at}`);
+    if (body.likelihood != null) issues.push(`${body.status} carried likelihood=${body.likelihood}`);
     if (body.severity !== "unknown") issues.push(`${body.status} carried severity=${body.severity}`);
     if (Array.isArray(body.findings) && body.findings.length) {
       issues.push(`${body.status} carried findings`);
@@ -578,12 +580,29 @@ function checkV1(status, body, askedPurl) {
     if ("cause" in body && !V1_CAUSES.has(body.cause)) {
       issues.push(`unavailable cause ${JSON.stringify(body.cause)}`);
     }
-  // Clean results commonly omit a null reason; a severity that asks a caller
-  // to act must explain why it crossed that threshold. A review's label is
-  // that explanation: a person ruled on it.
-  } else if (["suspicious", "hostile"].includes(body.severity) && !body.label
-      && (typeof body.reason !== "string" || !body.reason.trim())) {
-    issues.push(`${body.severity} missing reason`);
+  } else {
+    if (body.likelihood != null && (typeof body.likelihood !== "number" || !Number.isFinite(body.likelihood)
+        || body.likelihood < 0 || body.likelihood > 1)) {
+      issues.push(`v1 likelihood ${JSON.stringify(body.likelihood)}`);
+    }
+    if (body.cutoff != null && (!Number.isInteger(body.cutoff) || body.cutoff < 0)) {
+      issues.push(`v1 cutoff ${JSON.stringify(body.cutoff)}`);
+    }
+    if (body.severity_is_fixed != null && typeof body.severity_is_fixed !== "boolean") {
+      issues.push(`v1 severity_is_fixed ${JSON.stringify(body.severity_is_fixed)}`);
+    }
+    if (body.uncorroborated_sighting != null && typeof body.uncorroborated_sighting !== "boolean") {
+      issues.push(`v1 uncorroborated_sighting ${JSON.stringify(body.uncorroborated_sighting)}`);
+    }
+    // Clean results commonly omit a null reason; a severity that asks a caller
+    // to act must explain why it crossed that threshold. A review's label or an
+    // intel/ finding is that explanation when the analysis itself did not fire.
+    const hasIntel = Array.isArray(body.findings)
+      && body.findings.some((f) => typeof f?.id === "string" && f.id.startsWith("intel/"));
+    if (["suspicious", "hostile"].includes(body.severity) && !body.label && !hasIntel
+        && (typeof body.reason !== "string" || !body.reason.trim())) {
+      issues.push(`${body.severity} missing reason`);
+    }
   }
   if (askedPurl && body.purl && body.purl !== askedPurl) {
     issues.push(`answered about ${body.purl}, asked about ${askedPurl}`);
