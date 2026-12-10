@@ -228,18 +228,39 @@ test("v1 check: model policy fields are type- and range-checked", () => {
   assert.deepEqual(_test.checkV1(200, sighting, "pkg:npm/fine@1.0.0"), []);
 });
 
-test("v1 check: a suspicious assessment must explain itself", () => {
-  const missing = {
+// The shape measured live: a golang bundle at cutoff 6000 rescores L26437 as
+// suspicious, and scan's LLM gate never ran on it, so no reason came back.
+test("v1 check: a suspicious assessment may arrive without a reason", () => {
+  const unread = {
     status: "analyzed",
-    purl: "pkg:npm/fine@1.0.0",
+    purl: "pkg:golang/github.com/x/y@v0.0.1",
     sha256: null,
     severity: "suspicious",
+    fires_at: 26437,
+    cutoff: 6000,
+    findings: [],
+    engine_version: "3.0.0-rc.4",
+    analyzed_at: "2026-12-10T17:36:09Z",
+  };
+  assert.deepEqual(_test.checkV1(200, unread, "pkg:golang/github.com/x/y@v0.0.1"), []);
+});
+
+test("v1 check: the canonical spelling of the asked PURL is the same package", () => {
+  const body = {
+    status: "analyzed",
+    purl: "pkg:golang/github.com/kubestellar/hive@v6.134.0%2Bincompatible",
+    sha256: null,
+    severity: "benign",
     fires_at: -1,
     findings: [],
-    engine_version: "2.8.0",
-    analyzed_at: "2026-08-01T00:00:00Z",
+    engine_version: "3.0.0-rc.4",
+    analyzed_at: "2026-12-10T17:36:09Z",
   };
-  assert.deepEqual(_test.checkV1(200, missing, "pkg:npm/fine@1.0.0"), ["suspicious missing reason"]);
+  assert.deepEqual(_test.checkV1(200, body, "pkg:golang/github.com/kubestellar/hive@v6.134.0+incompatible"), []);
+  assert.deepEqual(_test.checkV1(200, { ...body, purl: "pkg:npm/%40s/n@1" }, "PKG:NPM/@s/n@1"), []);
+  // A rewrite of the name is still a different answer.
+  const folded = { ...body, purl: "pkg:pypi/zope-interface@6.1" };
+  assert.match(_test.checkV1(200, folded, "pkg:pypi/zope.interface@6.1")[0], /answered about/);
 });
 
 test("v1 check: a clean assessment may omit its nullable reason", () => {

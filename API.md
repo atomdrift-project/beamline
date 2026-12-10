@@ -199,7 +199,9 @@ compare the response's `sha256` with the digest of the bytes you deliver.
 `POST /v1/analyze?sha256={64hex}&refresh=1` re-analyzes bytes Beamline already
 holds. It skips the cache. If the existing verdict was produced under the
 current detection rules it is returned; otherwise the bytes are analyzed again
-and the new answer replaces the cached one.
+and the new answer replaces the cached one. Either way the answer carries the
+current `label`, so this is also how to see a review added since the cached
+answer was stored.
 
 `refresh=1` is required with `sha256`, and only that exact spelling counts.
 
@@ -260,8 +262,8 @@ $ curl -X POST -H "Authorization: Bearer $TOKEN" \
 
 - Flushing by one name clears the artifact under all its names and every
   `follow` policy. `locators` lists the names reached.
-- Nothing is re-analyzed. Afterwards `/v1/lookup` reports `unanalyzed` and
-  `/v1/analyze` runs a new analysis.
+- Nothing is re-analyzed. The next `/v1/lookup` fetches the current answer,
+  including any `label` added since, and caches it again.
 - `keys_dropped` counts the cached answers removed. Flushing something never
   cached is a `200` with `keys_dropped: 0`.
 - A `502` with `purge_failed` means some locations may still hold the old
@@ -369,6 +371,11 @@ A person's review outranks the measurement:
 
 `reason` and `findings` still report what the analysis found, so you can tell a
 ruling that confirms the analysis from one that overturns it.
+
+A new ruling reaches `/v1/lookup` when the cached answer is replaced: when the
+reviewer flushes it (see [POST /v1/flush](#post-v1flush)), or when it expires,
+up to 3 days later. To see it sooner, re-analyze by digest with
+[`refresh=1`](#re-analyzing-by-digest).
 
 ### findings
 
@@ -524,4 +531,7 @@ A package that could not be assessed is a `200` carrying `unavailable`, never a
   response's `sha256` with the digest of the bytes you deliver.
 - `/v1/analyze` answers from the same cache as `/v1/lookup`, so asking twice
   costs one analysis. Uploads and `refresh=1` requests skip the cache.
+- `/v1/lookup` has no `refresh`; it ignores the parameter. A `label` or verdict
+  that changed after Beamline stored an answer shows once that answer is
+  flushed or expires. `POST /v1/analyze?sha256=…&refresh=1` gets it now.
 - On a deployment that requires tokens, responses are `Cache-Control: private`.

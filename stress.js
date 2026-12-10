@@ -588,17 +588,36 @@ function checkV1(status, body, askedPurl) {
     if (body.cutoff != null && (!Number.isInteger(body.cutoff) || body.cutoff < 0)) {
       issues.push(`v1 cutoff ${JSON.stringify(body.cutoff)}`);
     }
-    // Clean results commonly omit a null reason; a severity that asks a caller
-    // to act must explain why it crossed that threshold. A review's label or an
-    // intel/ finding is that explanation when the analysis itself did not fire.
+    // `reason` is the LLM's account, and scan's gate decides whether the LLM
+    // runs at all. A suspicious grade is a review band, not a block: it is
+    // often rescored from a bare level the gate never admitted, so it may
+    // arrive without one. A block stops somebody's build and must say why. A
+    // review's label or an intel/ finding is that explanation when the
+    // analysis itself did not fire.
     const hasIntel = Array.isArray(body.findings)
       && body.findings.some((f) => typeof f?.id === "string" && f.id.startsWith("intel/"));
-    if (["suspicious", "hostile"].includes(body.severity) && !body.label && !hasIntel
+    if (body.severity === "hostile" && !body.label && !hasIntel
         && (typeof body.reason !== "string" || !body.reason.trim())) {
       issues.push(`${body.severity} missing reason`);
     }
   }
-  if (askedPurl && body.purl && body.purl !== askedPurl) {
+  // Responses carry the canonical spelling (API.md, "PURL spelling"): `+`
+  // comes back as `%2B` and `@scope` as `%40scope`, and the prefix and type
+  // case are folded. Compared as parsed coordinates, so only a different
+  // package counts. PyPI's PEP 503 folding is not undone here: an answer
+  // about `zope-interface` to a question about `zope.interface` is still one.
+  const coordinate = (purl) => {
+    const rest = String(purl).replace(/^pkg:/i, "");
+    const slash = rest.indexOf("/");
+    let tail = rest.slice(slash + 1);
+    try {
+      tail = decodeURIComponent(tail);
+    } catch {
+      // Malformed escapes compare as written.
+    }
+    return `${rest.slice(0, slash).toLowerCase()}/${tail}`;
+  };
+  if (askedPurl && body.purl && coordinate(body.purl) !== coordinate(askedPurl)) {
     issues.push(`answered about ${body.purl}, asked about ${askedPurl}`);
   }
   return issues;

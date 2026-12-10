@@ -81,7 +81,7 @@ function docsContent(authRequired, origin, auth) {
         </div>
         <h3 id="refresh-sample"><a class="heading-link" href="#refresh-sample">Refresh a stored sample</a></h3>
         <div class="route-example"><code>POST /v1/analyze?sha256=…&amp;refresh=1</code></div>
-        <p>Re-analyzes a stored sample if its verdict predates current rules, updating the cache.</p>
+        <p>Re-analyzes a stored sample if its verdict predates current rules, updating the cache. Skips the cache either way, so the answer also carries any <code>label</code> added since it was cached. <code>/v1/lookup</code> has no <code>refresh</code>.</p>
         <h3 id="content-upload"><a class="heading-link" href="#content-upload">Upload bytes</a></h3>
         <div class="runner" data-runner data-method="POST" data-stream data-upload data-path="/v1/analyze">
           <div class="request"><button class="run-button" type="button" aria-label="Run content upload example">Run</button><pre><code>curl -sN -X POST${auth} \
@@ -138,7 +138,7 @@ POST /v1/analyze?url=…&amp;level=7</code></pre>
         </ul>
         <table class="endpoint-table" aria-label="Optional response fields"><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>
           <tr><td>reason</td><td>One-sentence summary of the analysis.</td></tr>
-          <tr><td>label</td><td>Human ruling on these exact bytes: <code>good</code>, <code>bad</code>, or <code>dual-use</code>.</td></tr>
+          <tr><td>label</td><td>Human ruling on these exact bytes: <code>good</code>, <code>bad</code>, or <code>dual-use</code>. <code>good</code> makes <code>fires_at</code> <code>-1</code>, <code>bad</code> makes it <code>0</code>, <code>dual-use</code> makes <code>severity</code> <code>dual-use</code>. A cached lookup shows a new ruling once flushed or expired (up to 3 days); <a href="#refresh-sample">refresh</a> to see it now.</td></tr>
           <tr><td>findings</td><td>Up to three findings explaining <code>fires_at</code> (<code>intel/</code> ids cite threat feeds or hostile dependencies).</td></tr>
           <tr><td>schema</td><td>Response shape version (currently <code>3</code>); pass <code>?min_schema=</code> to skip older cached answers.</td></tr>
         </tbody></table>
