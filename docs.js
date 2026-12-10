@@ -91,7 +91,7 @@ function docsContent(authRequired, origin, auth) {
           <div class="file-picker"><label for="sample-file">Choose a local sample</label><input id="sample-file" type="file"></div></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
-        <p>Archives, binaries, and source, up to 100 MiB. Add <code>?full=1</code> for per-file verdicts and detector reports (<a href="https://github.com/atomdrift-project/beamline/blob/main/API.md">details</a>).</p>
+        <p>Archives, binaries, and source, up to 100 MiB.</p>
       </section>
 
       <section id="flush"><h2><a class="heading-link" href="#flush">Flush</a></h2>
@@ -104,8 +104,8 @@ function docsContent(authRequired, origin, auth) {
 
       <section id="false-positive-budget"><h2><a class="heading-link" href="#false-positive-budget">False-positive budget</a></h2>
         <p>Use <code>level=0</code> through <code>level=9</code> for model-relative presets. Omit the parameter or use <code>level=5</code> for the model recommendation. Use <code>fpr</code> for an exact budget of 0–32767 false positives per 100 million benign files. The v1 API also accepts <code>false_positive_budget</code> as an alias for <code>fpr</code>.</p>
-        <pre><code>GET /v1/lookup?purl=…&amp;false_positive_budget=25
-POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
+        <pre><code>GET /v1/lookup?purl=…&amp;level=4
+POST /v1/analyze?url=…&amp;fpr=250</code></pre>
         <p>When model policy is available, <code>cutoff</code> gives the bundle's recommended hostile cutoff and <code>likelihood</code> gives the estimated hostile probability (<code>0.0</code>–<code>1.0</code> at a 1-in-1,000 base rate). A legacy record defaults to 25. <code>fires_at</code> is the existing verdict marker, where <code>-1</code> means it never fires.</p>
       </section>
 
@@ -124,6 +124,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
   "sha256": "a511049fdaec40a320368b3ee965079b3e14481f82d052584f746bbdc3f01ede",
   "severity": "benign",
   "fires_at": -1,
+  "likelihood": 0,
   "findings": [],
   "engine_version": "2.8.0",
   "analyzed_at": "2026-08-23T11:48:00Z",
@@ -155,7 +156,7 @@ POST /v1/analyze?url=…&amp;false_positive_budget=250</code></pre>
           <tr><td>400</td><td>Invalid request parameters or body.</td></tr>
           <tr><td>401</td><td>Bearer token missing or invalid.</td></tr>
           <tr><td>413</td><td>Over 50 artifacts in one lookup, or upload over 100 MiB.</td></tr>
-          <tr><td>429</td><td><code>quota_exceeded</code>: daily quota spent (1,024/day anonymous, 2,048/day with a free token; <a href="${CONSOLE}plans">see plans</a>) — wait out <code>Retry-After</code>. Other <code>429</code>: temporary capacity, retry with backoff.</td></tr>
+          <tr><td>429</td><td><code>quota_exceeded</code>: daily quota spent (1,024/day anonymous, 2,048/day with a free token; <a href="${CONSOLE}plans">see plans</a>) — wait out <code>Retry-After</code>.</td></tr>
         </tbody></table>
       </section>
 

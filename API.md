@@ -97,6 +97,7 @@ $ curl 'https://api.atomdrift.org/v1/lookup?purl=npm/left-pad@1.3.0'
   "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
   "severity": "benign",
   "fires_at": -1,
+  "likelihood": 0,
   "findings": [],
   "engine_version": "2.8.0",
   "analyzed_at": "2026-08-01T00:00:00Z",
@@ -337,17 +338,13 @@ Presets are rounded to a whole budget, floored at 1 when positive, and capped
 at 32767. A legacy record without model policy uses a recommendation of 25.
 Conflicting or repeated policy parameters return 400.
 
-A result with model policy carries `cutoff` (the bundle's recommended hostile
-cutoff per 100M benign files) and `likelihood` (estimated probability `0.0`–`1.0`
-that the artifact is hostile at a 1-in-1,000 reference base rate). In a batch,
-each row uses its own model policy. The selector does not change which evidence
-Scan collects. Compact answers apply it when rendered. `full=1` returns the
-canonical analysis document, not a separate decision at the requested FPR.
-`fires_at` is the existing verdict marker. A value of -1
-means it never fires. A nonnegative marker at or below the requested budget
-reads as hostile. Above it and through the suspicious ceiling it reads as
-suspicious. The ceiling is `min(32767, max(500, 100 * budget))`.
-Reviews and explicit evidence can also settle severity.
+A result under model policy carries `cutoff` and `likelihood`; in a batch, each
+row uses its own. The budget changes how a verdict reads, not what the analysis
+collects.
+
+`fires_at` of `-1` never fires. At or below the budget it reads `hostile`; above
+it, through `min(32767, max(500, 100 * budget))`, `suspicious`; beyond that,
+`benign`. A review or assigned evidence fixes severity at every budget.
 
 ### label
 
@@ -395,6 +392,7 @@ intelligence. For those, Beamline answers with what the feeds say instead of
   "purl": "pkg:npm/left-pad@1.3.0",
   "severity": "hostile",
   "fires_at": 10,
+  "likelihood": 0.99,
   "findings": [{"id": "intel/feed/malicious", "crit": 5, "feeds": 2}],
   "schema": 3
 }
@@ -424,8 +422,8 @@ and returns the measured answer.
 ### schema and min_schema
 
 Every answer carries `schema`, the version of its shape: `3` today. An answer
-without one is `1`. From 2 on, the version rises only when a field or a value is added, so
-code written against an earlier schema still reads a later one.
+without one is `1`. Optional fields can appear without a version change, so
+ignore fields you don't recognize.
 
 `min_schema` is the oldest shape you accept. Pass it to either route, and an
 older stored answer is not served; Beamline fetches a current one instead.
@@ -460,12 +458,15 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `invalid_false_positive_budget` | 400 | Invalid, repeated or conflicting policy parameters. |
 | `invalid_min_schema` | 400 | Not a whole number. |
 | `too_many_packages` | 413 | Over 50 in one request. Use several requests. |
-| `empty_artifact` | 400 | The uploaded body had no bytes. |
 | `artifact_too_large` | 413 | Over the 100 MiB upload cap, or over 16 MiB without a `Content-Length`. |
 | `invalid_body` | 400 | The body could not be read. |
 | `refresh_required` | 400 | A SHA-256 analyze request must include `refresh=1`. |
 | `missing_sha256` | 400 | `refresh=1` without `sha256`. |
+| `unauthorized` | 401 | Bad or missing bearer token. |
+| `no_such_route` | 404 | No such route. `message` suggests the likely one. |
+| `method_not_allowed` | 405 | Wrong method. `Allow` names the right one. |
 | `quota_exceeded` | 429 | The daily quota is spent. Wait out `Retry-After`. |
+| `internal` | 500 | Beamline failed. Retry, and quote `X-Request-Id` if it persists. |
 | `purge_failed` | 502 | A flush did not reach every location. Retry. |
 
 | status | |
@@ -478,6 +479,7 @@ older stored answer is not served; Beamline fetches a current one instead.
 | 409 | More than one kind of key. |
 | 413 | Too many packages, or an upload over the cap. |
 | 429 | `quota_exceeded`: your daily quota is spent. Wait out `Retry-After`. |
+| 500 | `internal`: retry. |
 | 502 | `purge_failed`: retry the flush. |
 
 A package that could not be assessed is a `200` carrying `unavailable`, never a

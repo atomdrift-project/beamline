@@ -113,7 +113,7 @@ test("GET / serves the public API documentation", async () => {
   assert.doesNotMatch(body, /class="hero-points"|class="facts"|id="use-cases"/);
   assert.match(body, /false_positive_budget/);
   assert.match(body, /href="#false-positive-budget"/);
-  assert.match(body, /false_positive_budget=25/);
+  assert.match(body, /fpr=250/);
   assert.match(body, /<code>false_positive_budget<\/code>/);
   assert.match(body, /Following references/);
   assert.match(body, /<code>\?follow=<\/code> controls/);
