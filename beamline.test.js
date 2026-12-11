@@ -88,9 +88,10 @@ test("an exact-artifact verdict cannot warm the release's PURL cache", () => {
   }
 });
 
-test("PURL cache keys separate critical selection from old single-payload answers", () => {
+test("PURL cache keys separate answers listing every file from answers filed before", () => {
   const locator = { type: "purl", value: "pkg:pypi/litellm@1.107.0" };
-  assert.match(_test.v1CachePath(null, [locator], "references"), /purl_selection=critical/);
+  assert.match(_test.v1CachePath(null, [locator], "references"), /purl_selection=files/);
+  assert.doesNotMatch(_test.v1CachePath(null, [locator], "references"), /purl_selection=critical/);
   assert.doesNotMatch(_test.v1CachePath(null, [locator], null), /purl_selection/);
   assert.doesNotMatch(_test.v1CachePath(HELLO_SHA, [locator], "references"), /purl_selection/);
   assert.doesNotMatch(_test.v1CachePath(HELLO_SHA, [], "references"), /purl_selection/);
@@ -6019,7 +6020,8 @@ test("flush drops every key an artifact is filed under, and its children", async
   const reached = body.locators.map((l) => l.locator).sort();
   assert.deepEqual(reached, [`purl=${PURL}`, `sha256=${SHA}`, `url=${URL_}`].sort());
   assert.equal(body.keys_dropped, paths.length + 1, "every seeded key should have been dropped");
-  // Both `full` shapes of every policy, for each locator reached.
+  // Both `full` shapes of every policy, for each locator reached, and the
+  // package's /v2 answer under every policy.
   assert.equal(body.keys_examined, 3 * FOLLOW_SPELLINGS.length * 2);
 
   for (const path of paths) {
@@ -6792,4 +6794,129 @@ test("v1 analyze: upload accepts provenance ?url= (http/scp/tcp) without caching
   );
   assert.equal(withCreds.status, 400);
   assert.equal((await withCreds.json()).error.code, "invalid_url");
+});
+
+// A release of two files, as a worker answers a package: the worst file at
+// the top, every file in `files`, each in scan's wire shape.
+const RELEASE_PURL = "pkg:pypi/twofile@1.0.0";
+const RELEASE_WHEEL = "b".repeat(64);
+const RELEASE_SDIST = "c".repeat(64);
+function twoFileRelease() {
+  const file = (file_name, sha256, decision, fires_at) => ({
+    file_name, decision, purl: `${RELEASE_PURL}?file_name=${file_name}`, sha256, fires_at, cutoff: 50,
+    findings: [], engine_version: "3.0.0", analyzed_at: "2026-12-01T00:00:00Z",
+  });
+  return {
+    decision: "block", purl: RELEASE_PURL, sha256: RELEASE_WHEEL, fires_at: 3, cutoff: 50, findings: [],
+    engine_version: "3.0.0", analyzed_at: "2026-12-01T00:00:00Z",
+    files: [
+      file("twofile-1.0.0-py3-none-any.whl", RELEASE_WHEEL, "block", 3),
+      file("twofile-1.0.0.tar.gz", RELEASE_SDIST, "allow", -1),
+    ],
+  };
+}
+
+test("release files: each is read under the caller's budget, as the top level is", () => {
+  const row = _test.normalizeV1Row(twoFileRelease(), { level: 5 });
+  assert.equal(row.status, "analyzed");
+  assert.equal(row.severity, "hostile");
+  assert.deepEqual(row.files.map((f) => [f.status, f.severity, f.decision]), [
+    ["analyzed", "hostile", undefined],
+    ["analyzed", "benign", undefined],
+  ]);
+});
+
+test("release files: one nobody has analyzed keeps the answer short-lived; an outage in one is not cached", () => {
+  // Read as it is stored: normalized, so `status` rather than scan's `decision`.
+  const stored = (release) => JSON.stringify(_test.normalizeV1Row(release));
+  const release = twoFileRelease();
+  assert.ok(_test.v1MaxAge({}, stored(release)) > 60, "every file settled is a verdict");
+  release.files[1] = { ...release.files[1], decision: "unanalyzed", engine_version: null };
+  assert.equal(_test.v1MaxAge({}, stored(release)), 60);
+  release.files[1] = { ...release.files[1], decision: "unavailable" };
+  assert.equal(_test.v1MaxAge({}, stored(release)), 0);
+});
+
+test("release files: flushing a release reaches each file's digest", () => {
+  const reached = new Set(
+    _test.locatorsIn(JSON.stringify(twoFileRelease())).filter((l) => l.type === "sha256").map((l) => l.value),
+  );
+  assert.deepEqual([...reached].sort(), [RELEASE_WHEEL, RELEASE_SDIST].sort());
+});
+
+test("release files: a package lookup lists them; the worst file's digest, answered from the cache, does not", async () => {
+  const worker = await mockBackend({ v1: () => twoFileRelease() });
+  const env = testEnv(DEAD, { SCAN_URL: worker.url });
+  const lookup = (path) => new Request(`http://beamline${path}`);
+  try {
+    const first = waitCtx();
+    const res = await handle(lookup(`/v1/lookup?purl=${encodeURIComponent(RELEASE_PURL)}`), env, first.ctx);
+    const body = await res.json();
+    await first.flush();
+    assert.equal(body.severity, "hostile");
+    assert.deepEqual(body.files.map((f) => [f.sha256, f.severity]), [
+      [RELEASE_WHEEL, "hostile"],
+      [RELEASE_SDIST, "benign"],
+    ]);
+
+    const bySha = await (await handle(lookup(`/v1/lookup?sha256=${RELEASE_WHEEL}`), env, waitCtx().ctx)).json();
+    assert.equal(worker.hits.v1, 1, "the digest was answered from the release's alias");
+    assert.equal(bySha.sha256, RELEASE_WHEEL);
+    assert.equal(bySha.severity, "hostile");
+    assert.equal(bySha.files, undefined, "an answer about one artifact lists no files");
+  } finally {
+    await worker.close();
+  }
+});
+
+test("release files: an analyzed package's files reach the caller", async () => {
+  const worker = await mockBackend({ analyzeStream: [JSON.stringify(twoFileRelease())] });
+  const env = testEnv(DEAD, { SCAN_URL: worker.url });
+  try {
+    const res = await handle(
+      new Request(`http://beamline/v1/analyze?purl=${encodeURIComponent(RELEASE_PURL)}`, { method: "POST" }),
+      env,
+      waitCtx().ctx,
+    );
+    assert.equal(res.status, 200);
+    const last = (await res.text()).trim().split("\n").map(JSON.parse).at(-1);
+    assert.equal(last.status, "analyzed");
+    assert.deepEqual(last.files.map((f) => f.severity), ["hostile", "benign"]);
+  } finally {
+    await worker.close();
+  }
+});
+
+test("release files: a cached release does not answer /v1/analyze while a file with a digest is unanalyzed", () => {
+  const stored = (release) => JSON.stringify(_test.normalizeV1Row(release));
+  const release = twoFileRelease();
+  assert.ok(_test.v1CachedVerdict(stored(release)), "every file judged: the cached answer stands");
+  release.files[1] = { ...release.files[1], decision: "unanalyzed", engine_version: null };
+  assert.equal(_test.v1CachedVerdict(stored(release)), null, "one file cached is not the release answered");
+  release.files[1] = { ...release.files[1], sha256: null };
+  assert.ok(_test.v1CachedVerdict(stored(release)), "a file with no digest to look up holds nothing back");
+});
+
+test("release files: after a lookup caches one file judged, /v1/analyze still asks the fleet", async () => {
+  const partial = () => {
+    const release = twoFileRelease();
+    release.files[1] = { ...release.files[1], decision: "unanalyzed", engine_version: null, analyzed_at: null };
+    return release;
+  };
+  const worker = await mockBackend({ v1: () => partial(), analyzeStream: [JSON.stringify(twoFileRelease())] });
+  const env = testEnv(DEAD, { SCAN_URL: worker.url });
+  const purl = encodeURIComponent(RELEASE_PURL);
+  try {
+    const looked = waitCtx();
+    const lookup = await (await handle(new Request(`http://beamline/v1/lookup?purl=${purl}`), env, looked.ctx)).json();
+    await looked.flush();
+    assert.equal(lookup.files[1].status, "unanalyzed");
+
+    const res = await handle(new Request(`http://beamline/v1/analyze?purl=${purl}`, { method: "POST" }), env, waitCtx().ctx);
+    const last = (await res.text()).trim().split("\n").map(JSON.parse).at(-1);
+    assert.equal(worker.hits.analyze, 1, "the cached lookup did not stand in for the analysis");
+    assert.deepEqual(last.files.map((f) => f.status), ["analyzed", "analyzed"]);
+  } finally {
+    await worker.close();
+  }
 });

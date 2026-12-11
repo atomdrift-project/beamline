@@ -41,16 +41,16 @@ function docsContent(authRequired, origin, auth) {
       <section id="lookup"><h2><a class="heading-link" href="#lookup">Lookup</a></h2>
         <p><code>GET /v1/lookup</code> returns what is already known. It never starts an analysis.</p>
         <h3 id="lookup-purl"><a class="heading-link" href="#lookup-purl">PURL</a></h3>
-        <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?purl=pkg%3Anpm%2Faxios%401.19.0">
+        <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?purl=pkg%3Anpm%2Faxios%401.22.0">
           <div class="request"><button class="run-button" type="button" aria-label="Run PURL lookup example">Run</button><pre><code>curl -sS${auth} \
-  "${origin}/v1/lookup?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
+  "${origin}/v1/lookup?purl=pkg%3Anpm%2Faxios%401.22.0"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
         <p class="muted">Repeat <code>purl</code> or <code>sha256</code> for up to 50 artifacts (returns a list).</p>
         <h3 id="lookup-url"><a class="heading-link" href="#lookup-url">Exact URL</a></h3>
-        <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?url=https%3A%2F%2Fregistry.npmjs.org%2Faxios%2F-%2Faxios-1.19.0.tgz">
+        <div class="runner" data-runner data-method="GET" data-path="/v1/lookup?url=https%3A%2F%2Fregistry.npmjs.org%2Faxios%2F-%2Faxios-1.22.0.tgz">
           <div class="request"><button class="run-button" type="button" aria-label="Run exact URL lookup example">Run</button><pre><code>curl -sS --get${auth} \
-  --data-urlencode "url=https://registry.npmjs.org/axios/-/axios-1.19.0.tgz" \
+  --data-urlencode "url=https://registry.npmjs.org/axios/-/axios-1.22.0.tgz" \
   "${origin}/v1/lookup"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
@@ -67,15 +67,15 @@ function docsContent(authRequired, origin, auth) {
       <section id="analyze"><h2><a class="heading-link" href="#analyze">Analyze</a></h2>
         <p><code>POST /v1/analyze</code> streams newline-delimited JSON progress frames, ending with the verdict line (carrying <code>status</code>). Retry if the stream ends early; retrying an in-flight PURL or URL rejoins it. A <code>{"state":"resumed"}</code> line means the analysis moved to another worker.</p>
         <h3 id="analyze-purl"><a class="heading-link" href="#analyze-purl">PURL</a></h3>
-        <div class="runner" data-runner data-method="POST" data-stream data-path="/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.40.0">
+        <div class="runner" data-runner data-method="POST" data-stream data-path="/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.54.1">
           <div class="request"><button class="run-button" type="button" aria-label="Run PURL analysis example">Run</button><pre><code>curl -sN -X POST${auth} \
-  "${origin}/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.40.0"</code></pre></div>
+  "${origin}/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.54.1"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
         <h3 id="analyze-url"><a class="heading-link" href="#analyze-url">Exact URL</a></h3>
-        <div class="runner" data-runner data-method="POST" data-stream data-path="/v1/analyze?url=https%3A%2F%2Fregistry.npmjs.org%2Faxios%2F-%2Faxios-1.19.0.tgz">
+        <div class="runner" data-runner data-method="POST" data-stream data-path="/v1/analyze?url=https%3A%2F%2Fregistry.npmjs.org%2Faxios%2F-%2Faxios-1.22.0.tgz">
           <div class="request"><button class="run-button" type="button" aria-label="Run exact URL analysis example">Run</button><pre><code>curl -sN -X POST --get${auth} \
-  --data-urlencode "url=https://registry.npmjs.org/axios/-/axios-1.19.0.tgz" \
+  --data-urlencode "url=https://registry.npmjs.org/axios/-/axios-1.22.0.tgz" \
   "${origin}/v1/analyze"</code></pre></div>
           <div class="response"><div class="response-head"><span>Response</span><span class="response-state">Ready</span></div><pre class="run-output" aria-live="polite"></pre></div>
         </div>
@@ -99,7 +99,7 @@ function docsContent(authRequired, origin, auth) {
         <div class="runner">
           <pre><code>curl -X POST \
   -H "Authorization: Bearer $ATOMDRIFT_TOKEN" \
-  "${origin}/v1/flush?purl=pkg%3Anpm%2Faxios%401.19.0"</code></pre></div>
+  "${origin}/v1/flush?purl=pkg%3Anpm%2Faxios%401.22.0"</code></pre></div>
       </section>
 
       <section id="false-positive-budget"><h2><a class="heading-link" href="#false-positive-budget">False-positive budget</a></h2>
@@ -114,20 +114,20 @@ POST /v1/analyze?url=…&amp;level=7</code></pre>
         <table class="endpoint-table" aria-label="Follow policy values and defaults"><thead><tr><th>Value</th><th>Retrieves</th><th>Default for</th></tr></thead><tbody>
           <tr><td>none</td><td>Nothing else.</td><td>URL</td></tr><tr><td>dependencies</td><td>Dependencies in manifests and lockfiles.</td><td>—</td></tr><tr><td>references</td><td>Packages and URLs in install or download commands.</td><td>PURL, SHA-256</td></tr><tr><td>ci-actions</td><td>Third-party CI actions and their dependencies.</td><td>—</td></tr><tr><td>all</td><td>Everything above.</td><td>Upload</td></tr>
         </tbody></table>
-        <pre><code>POST /v1/analyze?purl=pkg%3Anpm%2Faxios%401.19.0&amp;follow=all</code></pre>
+        <pre><code>POST /v1/analyze?purl=pkg%3Anpm%2Faxios%401.22.0&amp;follow=all</code></pre>
       </section>
 
       <section id="response"><h2><a class="heading-link" href="#response">Response</a></h2>
         <pre><code>{
   "status": "analyzed",
-  "purl": "pkg:npm/axios@1.19.0",
-  "sha256": "a511049fdaec40a320368b3ee965079b3e14481f82d052584f746bbdc3f01ede",
+  "purl": "pkg:npm/axios@1.22.0",
+  "sha256": "4997e59e134f01f8b7fbd7ff94e71fe61ee46d6646f404a3344f758c4a5a31f8",
   "severity": "benign",
   "fires_at": -1,
   "likelihood": 0,
   "findings": [],
   "engine_version": "2.8.0",
-  "analyzed_at": "2026-08-23T11:48:00Z",
+  "analyzed_at": "2026-12-02T23:22:36Z",
   "schema": 3
 }</code></pre>
         <p>Empty fields are omitted.</p>

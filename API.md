@@ -119,7 +119,8 @@ no body. It counts against your quota like a `GET`.
 ### Releases with several payloads
 
 A versioned PURL can name several payloads, such as a wheel and a source
-distribution. The answer describes the worst one:
+distribution. An analysis of the PURL judges every one of them. The answer
+describes the worst one:
 
 1. The analyzed payload with the lowest `fires_at` above `-1`.
 2. If none fires, a clean (`-1`) payload before one with no level.
@@ -128,6 +129,42 @@ distribution. The answer describes the worst one:
 The returned `sha256` and `findings` belong to that payload. A versionless
 lookup returns the newest analysis. For the verdict on specific bytes, ask by
 `sha256`.
+
+The answer also lists every payload in `files`, from `/v1/lookup` and
+`/v1/analyze` alike:
+
+```
+$ curl 'https://api.atomdrift.org/v1/lookup?purl=pypi/example@1.0.0'
+{
+  "status": "analyzed",
+  "purl": "pypi/example@1.0.0",
+  "sha256": "9f2c…",
+  "severity": "hostile",
+  "fires_at": 3,
+  …,
+  "files": [
+    {"file_name": "example-1.0.0-py3-none-any.whl", "status": "analyzed",
+     "purl": "pkg:pypi/example@1.0.0?file_name=example-1.0.0-py3-none-any.whl",
+     "sha256": "9f2c…", "severity": "hostile", "fires_at": 3, …},
+    {"file_name": "example-1.0.0.tar.gz", "status": "analyzed",
+     "purl": "pkg:pypi/example@1.0.0?file_name=example-1.0.0.tar.gz",
+     "sha256": "41aa…", "severity": "benign", "fires_at": -1, …}
+  ]
+}
+```
+
+- Each entry in `files` is a [response object](#the-response-object) for
+  that file, with its `file_name`. Its `purl` names that one file. `yanked:
+  true` marks a file the registry withdrew.
+- Files are listed from the registry and looked up by the digest it
+  publishes. A file nobody has analyzed is `unanalyzed`. A file the registry
+  publishes no SHA-256 for is always `unanalyzed`.
+- A PURL that names one file (`file_name`, `checksum`) lists that file alone.
+- `files` is absent from `sha256` and `url` answers, which describe one
+  artifact, and from a versionless PURL's. It is also absent when the
+  registry could not list the release; the rest of the answer still stands.
+- `/v1/analyze` analyzes the release when any listed file with a published
+  digest is `unanalyzed`, even if the release already has an answer.
 
 ## POST /v1/analyze
 
@@ -323,6 +360,7 @@ presence.
 | `traits_at` | string | RFC 3339. When those rules were written. Later means newer rules. |
 | `analyzed_at` | string | RFC 3339. When the analysis ran. |
 | `schema` | int | Version of this shape; see [schema and min_schema](#schema-and-min_schema). |
+| `files` | array | For a versioned PURL, every file of the release, each a response object with its `file_name`. See [Releases with several payloads](#releases-with-several-payloads). |
 
 ### False-positive budget
 
@@ -531,6 +569,9 @@ A package that could not be assessed is a `200` carrying `unavailable`, never a
   response's `sha256` with the digest of the bytes you deliver.
 - `/v1/analyze` answers from the same cache as `/v1/lookup`, so asking twice
   costs one analysis. Uploads and `refresh=1` requests skip the cache.
+- While any of a package answer's `files` is `unanalyzed`, the answer is
+  reused for 1 minute; one `unavailable` file makes it uncacheable.
+  Flushing a package also forgets each of its files' digests.
 - `/v1/lookup` has no `refresh`; it ignores the parameter. A `label` or verdict
   that changed after Beamline stored an answer shows once that answer is
   flushed or expires. `POST /v1/analyze?sha256=…&refresh=1` gets it now.

@@ -1545,10 +1545,12 @@ function v1CachePath(sha, locators, follow, full = false) {
     query.push(`${locator.type}=${encodeURIComponent(locator.value)}`);
   }
   if (follow) query.push(`follow=${encodeURIComponent(follow)}`);
-  // Release selection changed from one payload to the most critical payload.
-  // Isolate PURL cache entries from answers filed under the previous rule.
-  // A null follow builds the upstream request, which needs no cache revision.
-  if (follow && !sha && locators?.some((locator) => locator.type === "purl")) query.push("purl_selection=critical");
+  // The revision of what a PURL's answer is. It was one payload, then the
+  // most critical payload held; now every file of the release is judged and
+  // listed in `files`. Each change isolates PURL entries from answers filed
+  // under the rule before it. A null follow builds the upstream request,
+  // which needs no cache revision.
+  if (follow && !sha && locators?.some((locator) => locator.type === "purl")) query.push("purl_selection=files");
   if (full) query.push("full=1");
   return `/v1/lookup?${query.join("&")}`;
 }
@@ -1596,7 +1598,7 @@ async function backfillDigestKey(env, cache, origin, body, follow, full = false)
   // locator key beside it holds the verdict.
   const existing = await cachedText(cache, key);
   if (existing && v1CachedAnalyzeAnswer(existing, full)) return;
-  await fileDocument(env, cache, key, path, body);
+  await fileDocument(env, cache, key, path, withoutFiles(body));
   logLine("v1_cache_backfill", { key: "sha256", sha, follow, max_age: maxAge });
 }
 
@@ -1676,13 +1678,30 @@ function v1CacheAliasPaths(origin, requestedPath, locator, body, follow, canonic
  */
 async function cacheV1Aliases(env, cache, origin, requestedPath, locator, body, follow, canonicalPurl, full = false) {
   const keys = v1CacheAliasPaths(origin, requestedPath, locator, body, follow, canonicalPurl, full);
+  const exact = withoutFiles(body);
   await Promise.all(
     keys.map((key) => {
       const parsed = new URL(key.url);
-      return fileDocument(env, cache, key, `${parsed.pathname}${parsed.search}`, body);
+      const document = parsed.searchParams.has("purl") ? body : exact;
+      return fileDocument(env, cache, key, `${parsed.pathname}${parsed.search}`, document);
     }),
   );
   return keys.length;
+}
+
+// A package's answer lists the files of its release. Filed under one
+// artifact's own name, a digest or a URL, it is the answer about those bytes
+// alone, which lists none.
+/**
+ * @param {string} body
+ * @returns {string} `body` without `files`
+ */
+function withoutFiles(body) {
+  const row = parseJson(body);
+  if (!row || Array.isArray(row) || typeof row !== "object" || !("files" in row)) return body;
+  const exact = { ...row };
+  delete exact.files;
+  return JSON.stringify(exact);
 }
 
 // One document into both layers, together and independently.
@@ -2230,6 +2249,8 @@ function normalizeV1Row(row, budget = null) {
   const likelihood = hostileLikelihood(normalized);
   if (likelihood === null) delete normalized.likelihood;
   else normalized.likelihood = likelihood;
+  // A package answer's files are decisions too, read under the same budget.
+  if (Array.isArray(normalized.files)) normalized.files = normalized.files.map((file) => normalizeV1Row(file, budget));
   return normalized;
 }
 
@@ -2350,7 +2371,24 @@ function v1CachedVerdict(body) {
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
   if (row.status !== "analyzed" && !(row.decision === "allow" || row.decision === "block")) return null;
   if (!row.engine_version) return null;
+  // A release answered by the files analyzed so far is not answered while
+  // another of its files waits: that file is what the caller asked us to
+  // analyze. A file listed without a digest stays unanalyzed whatever runs,
+  // so it does not hold the answer back.
+  if (Array.isArray(row.files) && row.files.some(awaitsAnalysis)) return null;
   return row;
+}
+
+// A file of a release that an analysis would judge: listed with the digest it
+// is looked up by, and nobody has analyzed it yet.
+/**
+ * @param {unknown} file
+ * @returns {boolean}
+ */
+function awaitsAnalysis(file) {
+  if (!file || typeof file !== "object") return false;
+  const unanalyzed = file.status === "unanalyzed" || file.decision === "unanalyzed";
+  return unanalyzed && SHA_RE.test(String(file.sha256 || "").toLowerCase());
 }
 
 // The full result `full=1` asks for: the version 8 body scan uploads to
@@ -2434,8 +2472,11 @@ function isOutage(row) {
  * @returns {number} seconds; 0 means do not cache
  */
 function v1MaxAge(env, body, path = "") {
-  // A full result is only ever an analysis's: a verdict, kept as one.
-  const rows = fullResult(body) ? [] : rowsIn(body);
+  // A full result is only ever an analysis's: a verdict, kept as one. A package
+  // answer's files count as its rows do: one nobody has analyzed yet goes
+  // stale like any absence, and one we could not find out about is an outage.
+  const rows = (fullResult(body) ? [] : rowsIn(body))
+    .flatMap((row) => [row, ...(Array.isArray(row?.files) ? row.files : [])]);
   if (rows.some(isOutage)) return 0;
   const settled = rows.every((item) => item?.status === "analyzed" && item?.engine_version);
   const maxAge = settled ? numEnv(env, "VERDICT_MAX_AGE", V1_VERDICT_MAX_AGE) : V1_NO_ENGINE_MAX_AGE;
@@ -2832,6 +2873,12 @@ function locatorsIn(body) {
     if (validArtifactUrl(artifactUrl)) out.push({ type: "url", value: artifactUrl });
     const sha = String(item.sha256 || "").trim().toLowerCase();
     if (SHA_RE.test(sha)) out.push({ type: "sha256", value: sha });
+    // A release's files are its artifacts: flushing the release reaches
+    // each one's digest too.
+    for (const file of Array.isArray(item.files) ? item.files : []) {
+      const fileSha = String(file?.sha256 || "").trim().toLowerCase();
+      if (SHA_RE.test(fileSha)) out.push({ type: "sha256", value: fileSha });
+    }
   }
   return out;
 }
@@ -6013,6 +6060,9 @@ export const _test = {
   classMs,
   cleanPurl,
   v1CacheAliasPaths,
+  normalizeV1Row,
+  v1MaxAge,
+  v1CachedVerdict,
   numEnv,
   originOf,
   reset() {

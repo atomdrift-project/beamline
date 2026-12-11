@@ -14,6 +14,14 @@
 //                         malcontent); each must report on the artifact
 //   E2E_PURL              a package to fetch and analyze (default
 //                         pkg:npm/left-pad@1.3.0); E2E_OFFLINE=1 skips it
+//   E2E_RELEASE_PURL      a release of several files, every one of which is
+//                         analyzed (default pkg:pypi/toposort@1.10: a wheel and
+//                         an sdist); E2E_OFFLINE=1 skips it
+//   E2E_ONE_CACHED_PURL   a PyPI release of several files this postdoc has
+//                         analyzed none of (default pkg:pypi/art@6.2); one is
+//                         uploaded under the release's name first, and the
+//                         release must still be judged by every file. Skipped
+//                         once this host's index holds them all
 
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -162,4 +170,99 @@ test("a package's full result is fetched once and then served from beamline's ca
 
   const plain = await analyze(`purl=${encodeURIComponent(purl)}`, null);
   assert.equal(decision(plain.lines).status, "analyzed");
+});
+
+test("a release of several files is judged by every file, each listed in `files`", {
+  skip: skip || (process.env.E2E_OFFLINE === "1" ? "E2E_OFFLINE=1" : false),
+}, async () => {
+  const purl = process.env.E2E_RELEASE_PURL || "pkg:pypi/toposort@1.10";
+  const { res, text, lines } = await analyze(`purl=${encodeURIComponent(purl)}`, null);
+  assert.equal(res.status, 200, text.slice(0, 500));
+  const answer = decision(lines);
+  assert.equal(answer.status, "analyzed", JSON.stringify(answer));
+  assert.ok(Array.isArray(answer.files) && answer.files.length >= 2, `files: ${JSON.stringify(answer.files)}`);
+  for (const file of answer.files) {
+    assert.equal(file.status, "analyzed", `${file.file_name} was not judged: ${JSON.stringify(file)}`);
+    assert.match(file.sha256, /^[0-9a-f]{64}$/, file.file_name);
+    assert.ok(file.purl.includes("file_name="), `${file.file_name} is named by its own PURL: ${file.purl}`);
+  }
+  // The top level is the release's worst file: one of its files, and none
+  // fires at a tighter level.
+  const top = answer.files.find((file) => file.sha256 === answer.sha256);
+  assert.ok(top, `the answer's ${answer.sha256} is one of the release's files`);
+  const level = (row) => (row.fires_at === -1 ? Infinity : row.fires_at);
+  for (const file of answer.files) assert.ok(level(file) >= level(answer), `${file.file_name} is worse than the answer`);
+
+  // Every file reached postdoc's index under its own digest, without `files`.
+  for (const file of answer.files) {
+    const { ctx, flush } = context();
+    const bySha = await (await handle(new Request(`http://beamline/v1/lookup?sha256=${file.sha256}`), env, ctx)).json();
+    await flush();
+    assert.equal(bySha.status, "analyzed", `${file.file_name}: ${JSON.stringify(bySha)}`);
+    assert.equal(bySha.sha256, file.sha256);
+    assert.equal(bySha.files, undefined, "an answer about one artifact lists no files");
+  }
+});
+
+/** A request straight to postdoc, past beamline, as the test's setup. */
+const postdoc = (path, init = {}) =>
+  fetch(`${POSTDOC}${path}`, {
+    ...init,
+    headers: { authorization: `Bearer ${process.env.POSTDOC_TOKEN || ""}`, ...init.headers },
+  });
+
+test("a release with one file already analyzed is still judged by every file", {
+  skip: skip || (process.env.E2E_OFFLINE === "1" ? "E2E_OFFLINE=1" : false),
+}, async (t) => {
+  const purl = process.env.E2E_ONE_CACHED_PURL || "pkg:pypi/art@6.2";
+  const [, name, version] = /^pkg:pypi\/([^@]+)@([^?#]+)$/.exec(purl) || [];
+  assert.ok(name, `E2E_ONE_CACHED_PURL must name a PyPI release: ${purl}`);
+  const files = async () => (await (await postdoc(`/v1/lookup?purl=${encodeURIComponent(purl)}`)).json()).files || [];
+  const waiting = (file) => file.decision === "unanalyzed" && /^[0-9a-f]{64}$/.test(file.sha256 || "");
+  let before = await files();
+  assert.ok(before.length >= 2, `${purl} lists several files: ${JSON.stringify(before)}`);
+  if (!before.some(waiting)) {
+    t.skip(`this postdoc already holds every file of ${purl}; set E2E_ONE_CACHED_PURL to a release it has not seen`);
+    return;
+  }
+
+  // None analyzed yet: analyze one by its bytes, so that one file is held.
+  if (before.every(waiting)) {
+    const [first] = before;
+    const listing = await (await fetch(`https://pypi.org/pypi/${name}/${version}/json`)).json();
+    const url = listing.urls.find((file) => file.filename === first.file_name)?.url;
+    assert.ok(url, `PyPI lists ${first.file_name}`);
+    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    assert.equal(sha256(bytes), first.sha256, "PyPI served the bytes it publishes the digest of");
+    const upload = await postdoc(`/v1/analyze?purl=${encodeURIComponent(purl)}`, {
+      method: "POST",
+      body: bytes,
+      headers: { "content-type": "application/octet-stream", "x-filename": first.file_name },
+    });
+    assert.equal(upload.status, 200);
+    await upload.text();
+    before = await files();
+  }
+  const held = before.filter((file) => file.decision !== "unanalyzed");
+  const rest = before.filter(waiting);
+  assert.ok(held.length >= 1 && rest.length >= 1, `one file held, another waiting: ${JSON.stringify(before)}`);
+
+  // Through beamline: the lookup caches the release with a file waiting, and
+  // the analysis still judges every file that was.
+  const looked = context();
+  const lookup = await (await handle(new Request(`http://beamline/v1/lookup?purl=${encodeURIComponent(purl)}`), env, looked.ctx)).json();
+  await looked.flush();
+  assert.ok(lookup.files.some((file) => file.status === "unanalyzed"), JSON.stringify(lookup.files));
+
+  const { res, text, lines } = await analyze(`purl=${encodeURIComponent(purl)}`, null);
+  assert.equal(res.status, 200, text.slice(0, 500));
+  assert.notEqual(res.headers.get("x-beamline-source"), "cache", "the cached lookup did not stand in for the analysis");
+  const answer = decision(lines);
+  assert.equal(answer.files.length, before.length);
+  for (const file of answer.files) assert.equal(file.status, "analyzed", `${file.file_name}: ${JSON.stringify(file)}`);
+  for (const { file_name } of rest) {
+    const file = answer.files.find((f) => f.file_name === file_name);
+    assert.ok(file.engine_version, `${file_name}, unanalyzed before, was judged by an analysis`);
+  }
+  assert.ok(answer.files.some((file) => file.sha256 === answer.sha256), "the answer is one of the release's files");
 });
