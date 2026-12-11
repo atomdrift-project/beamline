@@ -719,8 +719,9 @@ function recordRequest(env, request, response, ms, caller) {
   // Named, not derived from the path: a 404 on /v1/anything would otherwise
   // become a label of its own, and a metric dimension the caller chooses is
   // unbounded by definition.
-  const route =
-    url.pathname === "/v1/lookup" || url.pathname === "/v1/analyze" ? url.pathname.slice("/v1/".length) : "other";
+  const route = ["/v1/lookup", "/v1/analyze", "/v1/appeal"].includes(url.pathname)
+    ? url.pathname.slice("/v1/".length)
+    : "other";
   // `ms` here is time to the response, not to the verdict. On a streamed
   // analysis the headers go out first and the assessment arrives later, so this
   // measures what the caller waited before hearing anything — the number that
@@ -930,8 +931,12 @@ async function dispatch(request, env, host, caller) {
   // and the corpus behind it, and a pin spends a scan slot on demand — none of
   // that is for a caller nobody can name. Refused before the quota, so a flood
   // of them costs a header check and not a Durable Object round trip.
+  //
+  // An appeal is not operational, but it spends review time on a model that
+  // reads the sample, and the one-review-per-org rule that bounds it needs an
+  // org to hold to it.
   const operational = url.pathname === "/v1/flush" || url.pathname === "/_/routes" || ctx.pin !== null;
-  if (operational || tokenList(env.BEAMLINE_TOKEN).length) {
+  if (operational || url.pathname === "/v1/appeal" || tokenList(env.BEAMLINE_TOKEN).length) {
     const who = await caller;
     if (!who?.known) {
       logLine("unauthorized", { rid, path: url.pathname, operational, token: Boolean(who?.token) });
@@ -971,6 +976,10 @@ async function dispatch(request, env, host, caller) {
       await response.body?.cancel();
       return new Response(null, response);
     }
+    if (url.pathname === "/v1/appeal") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await handleV1Appeal(env, ctx, url);
+    }
     if (url.pathname === "/v1/flush") {
       if (request.method !== "POST") return methodNotAllowed("POST");
       return await handleV1Flush(env, ctx, url);
@@ -983,7 +992,9 @@ async function dispatch(request, env, host, caller) {
     // `not found` sends them hunting through the docs for a name they most
     // likely already had right — nearly every miss here is a dropped `/v1`.
     // Name the routes, and when the last segment is one of ours, say so.
-    const routes = ["/v1/lookup", "/v1/analyze", "/v1/flush"];
+    // /v1/flush is served but not offered: hopper's own reviews use it, and
+    // callers have /v1/appeal.
+    const routes = ["/v1/lookup", "/v1/analyze", "/v1/appeal"];
     const tail = url.pathname.replace(/\/+$/, "");
     const guess = tail && routes.find((route) => route.endsWith(tail));
     return v1Error(
@@ -991,7 +1002,7 @@ async function dispatch(request, env, host, caller) {
       "no_such_route",
       guess
         ? `No route ${url.pathname}. Did you mean ${guess}?`
-        : `No route ${url.pathname}. This API serves ${routes.join(" and ")}.`,
+        : `No route ${url.pathname}. This API serves ${routes.slice(0, -1).join(", ")} and ${routes.at(-1)}.`,
     );
   } catch (err) {
     if (clientAborted(ctx)) {
@@ -1203,7 +1214,6 @@ async function handleV1Lookup(env, ctx, url) {
   const locator = locators.length === 1 ? locators[0] : null;
 
   const cache = await getCache(env);
-  const cacheKey = new Request(`${url.origin}${path}`);
   // `pin` exists to time a specific backend, so it reads no cache at all —
   // not this policy's, and not a wider one's.
   const candidates = ctx.pin ? [] : followCandidates(follow.value);
@@ -1261,7 +1271,7 @@ async function handleV1Lookup(env, ctx, url) {
     }
   }
 
-  return v1Ask(env, ctx, cache, cacheKey, path, sha, locators, budget, follow.value);
+  return v1Ask(env, ctx, cache, url.origin, path, sha, locators, budget, follow.value);
 }
 
 // Ask the fleet, a batch split across it.
@@ -1280,7 +1290,7 @@ async function handleV1Lookup(env, ctx, url) {
  * @param {Record<string, unknown>} env
  * @param {Ctx} ctx
  * @param {Cache} cache
- * @param {Request} cacheKey - the asked-for key; its origin files the aliases
+ * @param {string} origin - the request's origin, which files the aliases
  * @param {string} path - the cache path the caller's question resolved to
  * @param {string} sha
  * @param {Locator[]} locators
@@ -1288,10 +1298,9 @@ async function handleV1Lookup(env, ctx, url) {
  * @param {string} follow - the resolved follow policy
  * @returns {Promise<Response>}
  */
-async function v1Ask(env, ctx, cache, cacheKey, path, sha, locators, budget, follow) {
+async function v1Ask(env, ctx, cache, origin, path, sha, locators, budget, follow) {
   const ids = v1LocatorIds(ctx.rid, sha, locators);
   const locator = locators.length === 1 ? locators[0] : null;
-  const origin = new URL(cacheKey.url).origin;
   // Ranked once for every chunk. Each chunk ranking for itself would advance
   // the shared rotation once per chunk, and two chunks could start at one worker.
   const order = await lookupOrder(env, ctx, scanWorkers(env, ctx.pin), ids);
@@ -2596,6 +2605,118 @@ function v1Error(status, code, message) {
   });
 }
 
+// How long a worker gets to file an appeal. It allows hopper two tries of five
+// seconds each, so this covers both and the hop.
+const APPEAL_TIMEOUT_MS = 15_000;
+// The period of the APPEAL_LIMIT binding: two appeals a second per org,
+// counted as twenty per ten seconds, the shortest period the binding offers.
+// So a caller may burst twenty; hopper's one review per org per artifact is
+// what bounds the review time those cost.
+const APPEAL_PERIOD_S = 10;
+// The org our own tokens appeal as: they carry none, and one review per
+// artifact is the right bound for them too.
+const OWN_APPEAL_OID = "atomdrift";
+// What hopper answers about an appeal it received.
+const APPEAL_STATUSES = new Set(["queued", "upheld", "cleared", "unanalyzed"]);
+
+// POST /v1/appeal — ask for a second look at a verdict the caller believes is
+// a false positive.
+//
+// Beamline holds no hopper credential, and should not: the edge is what an
+// attacker reaches first. A worker holds one already, so the appeal goes to a
+// worker and the worker files it. Hopper decides the answer, because only it
+// knows whether it holds these bytes, whether they are already ruled benign,
+// and whether this org's appeal of them was already heard. What travels is the
+// digest and the org id, never the caller's token.
+//
+// Every answer is a 200 whose `status` says what happened, as a lookup's does.
+// A worker 404 is a worker that predates the route and is passed over without
+// charging its breaker: it still analyzes. A worker reporting `unavailable` is
+// relayed at once, because every worker files to the same hopper primary and
+// the next would wait out the same outage.
+/**
+ * @param {Record<string, unknown>} env
+ * @param {Ctx} ctx - ctx.org is the caller's; null for our own tokens
+ * @param {URL} url
+ * @returns {Promise<Response>}
+ */
+async function handleV1Appeal(env, ctx, url) {
+  const sha256 = (url.searchParams.get("sha256") || "").trim().toLowerCase();
+  if (!sha256) {
+    return v1Error(400, "missing_sha256", "Appeal by ?sha256=. Every lookup and analyze answer names the artifact's sha256.");
+  }
+  if (!SHA_RE.test(sha256)) return v1Error(400, "invalid_sha256", "sha256 must be 64 hexadecimal characters.");
+  const oid = ctx.org?.oid || OWN_APPEAL_OID;
+  const t0 = Date.now();
+  const answer = (status, fields = {}) => {
+    logLine("v1_appeal", { rid: ctx.rid, sha256, oid, status, ms: Date.now() - t0, ...fields });
+    return new Response(JSON.stringify({ status, sha256, ...(fields.cause ? { cause: fields.cause } : {}) }), {
+      status: 200,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+  };
+
+  // A binding that is missing or failing admits: an appeal is cheap to accept
+  // and its loss is a customer's report nobody reads.
+  if (env.APPEAL_LIMIT) {
+    try {
+      const { success } = await env.APPEAL_LIMIT.limit({ key: oid });
+      if (!success) {
+        logLine("v1_appeal", { rid: ctx.rid, sha256, oid, status: "rate_limited" });
+        const res = v1Error(429, "rate_limited", "Appeals are limited to two a second. Wait out Retry-After.");
+        res.headers.set("retry-after", String(APPEAL_PERIOD_S));
+        return res;
+      }
+    } catch (err) {
+      logLine("appeal_limit_unavailable", { rid: ctx.rid, err: errText(err) });
+    }
+  }
+
+  const workers = scanWorkers(env, ctx.pin);
+  const path = `/v1/appeal?sha256=${sha256}&oid=${encodeURIComponent(oid)}`;
+  for (const base of workers) {
+    const worker = hostOf(base);
+    try {
+      const answered = await fetchTimeout(
+        `${base}${path}`,
+        { method: "POST", headers: scanHeaders(env, ctx) },
+        APPEAL_TIMEOUT_MS,
+        ctx,
+        async (resp) => ({ status: resp.status, body: await resp.text() }),
+      );
+      if (answered.status === 404) {
+        logLine("v1_appeal_skip", { rid: ctx.rid, worker, no_route: true });
+        continue;
+      }
+      if (answered.status >= 400 && answered.status < 500) {
+        breakerFor(base).ok();
+        logLine("v1_appeal", { rid: ctx.rid, sha256, oid, status: answered.status, worker, ms: Date.now() - t0 });
+        return new Response(answered.body, {
+          status: answered.status,
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        });
+      }
+      const row = answered.status === 200 ? parseJson(answered.body) : null;
+      if (APPEAL_STATUSES.has(row?.status)) {
+        breakerFor(base).ok();
+        return answer(row.status, { worker });
+      }
+      if (row?.status === "unavailable") {
+        breakerFor(base).ok();
+        return answer("unavailable", { worker, cause: String(row.cause || "unreachable") });
+      }
+      breakerFor(base).fail();
+      logLine("v1_appeal_skip", { rid: ctx.rid, worker, status: answered.status, body: answered.body.slice(0, 200) });
+    } catch (err) {
+      // A caller who hung up aborted this fetch; the worker did nothing wrong.
+      if (clientAborted(ctx)) throw err;
+      breakerFor(base).fail();
+      logLine("v1_appeal_skip", { rid: ctx.rid, worker, unreachable: true, err: errText(err) });
+    }
+  }
+  return answer("unavailable", { cause: workers.length ? "unreachable" : "no_workers" });
+}
+
 // POST /v1/flush — forget everything cached about an artifact.
 //
 // The only operation here that removes rather than writes. Without it a stale
@@ -2629,7 +2750,7 @@ async function handleV1Flush(env, ctx, url) {
   const cache = await getCache(env);
   const seen = new Set();
   const locators = [];
-  const keys = [];
+  const paths = [];
   let examined = 0;
   let dropped = 0;
   let edge = 0;
@@ -2659,26 +2780,27 @@ async function handleV1Flush(env, ctx, url) {
       kv += result.kv;
       locators.push({ locator: wave[index].id, dropped: result.dropped });
       frontier.push(...result.children);
-      keys.push(...result.keys);
+      paths.push(...result.paths);
     }
   }
 
-  const purge = await purgeZone(env, ctx, keys);
-  logLine("v1_flush", { rid: ctx.rid, locators: locators.length, examined, dropped, edge, kv, purge });
-  if (purge === "failed") {
+  const zone = await purgeZones(env, ctx, url.hostname, paths);
+  logLine("v1_flush", { rid: ctx.rid, host: url.hostname, locators: locators.length, examined, dropped, edge, kv, ...zone });
+  if (zone.purge === "failed") {
     return v1Error(
       502,
       "purge_failed",
-      "This data center and KV were cleared, but the zone purge did not go through; other data centers may still hold the old answer. Retry.",
+      "This data center and KV were cleared, but a zone purge did not go through; other data centers may still hold the old answer. Retry.",
     );
   }
   // One entry per layer a verdict can live in, in the order a lookup reads
-  // them. `edge` is this data center's Cache API alone; `zone` is every other
-  // data center, reached by URL, so it counts keys purged rather than found.
+  // them. `edge` is this data center's Cache API, for the zone the flush came
+  // in on; `zone` is every data center and every listed hostname, reached by
+  // URL, so it counts URLs purged rather than entries found.
   const caches = {
     edge: { dropped: edge },
     kv: { dropped: kv },
-    zone: { purge, purged: purge === "ok" ? keys.length : 0 },
+    zone,
   };
   return json({ status: "flushed", caches, locators, keys_examined: examined, keys_dropped: dropped }, 200);
 }
@@ -2718,29 +2840,77 @@ function oneLocator(url, { allowUploadUrl = false } = {}) {
 // cache.delete() removes an entry from the colo that ran the flush and from
 // nowhere else: the Cache API does not replicate, so every other colo that has
 // served this artifact keeps its own copy for the rest of VERDICT_MAX_AGE. The
-// zone purge API is what reaches them. Entries are keyed on ordinary URLs under
-// this deployment's origin, so purge-by-URL is enough, and it is the one purge
-// shape every plan has. Every examined key is sent, not only those this colo
-// held: the colo that matters is the one that answered somebody else.
+// zone purge API is what reaches them, and two things about it decide the
+// shape of this.
+//
+// The edge cache is partitioned by zone. An entry belongs to the zone of the
+// hostname whose request stored it, so every hostname beamline answers on holds
+// its own copy, under its own origin — measured 2026-12-11: four hostnames in
+// four zones, filing under one shared URL, still kept four copies in one colo.
+// And a zone's purge matches only URLs on its own hostnames: anything else is
+// accepted, reported as success, and matches nothing. A purge sent to the wrong
+// zone, or naming the wrong hostname, is therefore indistinguishable from one
+// that worked, which is how a single zone ID naming isotope13.ai reported every
+// flush of api.atomdrift.org as global for months.
+//
+// So every path goes out once per listed hostname, each to its own zone, and
+// the flush is "ok" only when every zone accepted. PURGE_ZONES (wrangler.toml)
+// is that list. A flush through a hostname missing from it is "failed": its
+// copies in other colos are beyond reach, and saying so is how the list gets
+// fixed. Every examined path is sent, not only those this colo held: the colo
+// that matters is the one that answered somebody else.
 //
 // Unconfigured is not a failure. `node local.js` has no edge cache to purge,
-// and a deployment without the secrets is exactly as flushed as it was before
+// and a deployment without the secret is exactly as flushed as it was before
 // this existed. The caller can see which it got.
 /**
  * @param {Record<string, unknown>} env
  * @param {Ctx} ctx
- * @param {string[]} urls - cache keys to purge in every data center
- * @returns {Promise<"ok"|"failed"|"unconfigured">}
+ * @param {string} host - the hostname the flush came in on
+ * @param {string[]} paths - cache paths to purge under every hostname
+ * @returns {Promise<{purge: "ok"|"failed"|"unconfigured", purged: number}>}
  */
-async function purgeZone(env, ctx, urls) {
-  const zone = (env.CF_ZONE_ID || "").trim();
+async function purgeZones(env, ctx, host, paths) {
   const token = (env.CF_PURGE_TOKEN || "").trim();
-  if (!zone || !token) return "unconfigured";
-  const batches = [];
-  for (let i = 0; i < urls.length; i += CF_PURGE_BATCH) batches.push(urls.slice(i, i + CF_PURGE_BATCH));
-  const endpoint = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zone)}/purge_cache`;
-  const results = await Promise.all(batches.map((files) => purgeBatch(endpoint, token, files, ctx)));
-  return results.every(Boolean) ? "ok" : "failed";
+  const zones = purgeZoneHosts(env.PURGE_ZONES);
+  if (!token || zones?.size === 0) return { purge: "unconfigured", purged: 0 };
+  if (!zones) {
+    logLine("v1_purge", { rid: ctx.rid, ok: false, err: "PURGE_ZONES must map hostnames to 32-hex zone IDs" });
+    return { purge: "failed", purged: 0 };
+  }
+  const calls = [];
+  let urls = 0;
+  for (const [zone, hosts] of zones) {
+    const files = hosts.flatMap((name) => paths.map((path) => `https://${name}${path}`));
+    urls += files.length;
+    const endpoint = `https://api.cloudflare.com/client/v4/zones/${zone}/purge_cache`;
+    for (let i = 0; i < files.length; i += CF_PURGE_BATCH) calls.push(purgeBatch(endpoint, token, files.slice(i, i + CF_PURGE_BATCH), ctx));
+  }
+  const accepted = (await Promise.all(calls)).every(Boolean);
+  const listed = [...zones.values()].some((hosts) => hosts.includes(host));
+  if (!listed) logLine("v1_purge", { rid: ctx.rid, ok: false, host, err: "flushing hostname is not in PURGE_ZONES" });
+  return { purge: accepted && listed ? "ok" : "failed", purged: accepted ? urls : 0 };
+}
+
+// PURGE_ZONES, hostname to zone ID, grouped by zone: one purge endpoint each.
+// Wrangler hands a table var to the Worker as an object; a string is read as
+// the same object in JSON, which is how `node local.js` would pass one. Empty
+// or absent is a Map with nothing in it; anything malformed is null, because a
+// half-read list would purge some hostnames and report all of them.
+/**
+ * @param {unknown} value
+ * @returns {Map<string, string[]>|null} zone ID to its hostnames
+ */
+function purgeZoneHosts(value) {
+  let table = value ?? {};
+  if (typeof table === "string") table = table.trim() ? parseJson(table) : {};
+  if (!table || typeof table !== "object" || Array.isArray(table)) return null;
+  const zones = new Map();
+  for (const [host, zone] of Object.entries(table)) {
+    if (!/^[a-z0-9.-]+$/.test(host) || typeof zone !== "string" || !/^[0-9a-f]{32}$/.test(zone)) return null;
+    zones.set(zone, [...(zones.get(zone) || []), host]);
+  }
+  return zones;
 }
 
 // One purge call, retried while the failure is the API's rather than ours.
@@ -2802,10 +2972,10 @@ async function purgeBatch(endpoint, token, files, ctx) {
 /**
  * @param {Record<string, unknown>} env
  * @param {Cache} cache
- * @param {string} origin
+ * @param {string} origin - the flushing request's; this colo can delete only its zone's copies
  * @param {Locator} locator
  * @returns {Promise<{examined: number, dropped: number, edge: number,
- *   kv: number, children: Locator[], keys: string[]}>}
+ *   kv: number, children: Locator[], paths: string[]}>}
  */
 async function dropLocator(env, cache, origin, locator) {
   const paths = [];
@@ -2830,7 +3000,7 @@ async function dropLocator(env, cache, origin, locator) {
     dropped += 1;
     children.push(...locatorsIn(key.document));
   }
-  return { examined: paths.length, dropped, edge, kv, children, keys: paths.map((path) => `${origin}${path}`) };
+  return { examined: paths.length, dropped, edge, kv, children, paths };
 }
 
 // Drop one key from both layers, returning whatever it held and which layer
@@ -6014,6 +6184,7 @@ function sleep(ms, ctx) {
 }
 
 export const _test = {
+  purgeZoneHosts,
   occupancy,
   capability,
   noteDispatch,

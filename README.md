@@ -125,7 +125,13 @@ close an open API, and a deployment that sets `BEAMLINE_TOKEN` is still closed
 to everyone who is not a customer. Operational requests — `/v1/flush`, `/_/routes`,
 and anything carrying `X-Beamline-Pin` — need a recognized token either way, so
 an open API is open for lookups and analyses, not for dropping caches, reading
-the fleet, or spending a scan slot on demand. `HOPPER_TOKEN` and
+the fleet, or spending a scan slot on demand. `/v1/flush` is left out of the
+public reference: hopper sends it after every ruling, and callers appeal
+instead. `/v1/appeal` needs a recognized token too, is limited per org by
+the `APPEAL_LIMIT` rate-limit binding in `wrangler.toml` (admitted when the
+binding is absent), and goes to a scan worker, which files it in hopper:
+beamline holds no hopper credential and sends only the caller's org id
+(`atomdrift` for our own tokens). `HOPPER_TOKEN` and
 `SCAN_TOKEN` are backend credentials; those may still come from the first
 non-empty line of `~/.tok/<service>`. The deploy recipe uploads backend
 credentials only, so a local token file cannot accidentally turn on client

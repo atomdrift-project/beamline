@@ -539,7 +539,7 @@ async function gunzip(u8) {
 // rather than a variation.
 const V1_FIELDS = new Set([
   "status", "purl", "url", "sha256", "severity", "fires_at", "likelihood", "cutoff",
-  "reason", "label", "findings",
+  "reason", "label", "findings", "files",
   "engine_version", "traits_version", "traits_at", "analyzed_at", "cause", "schema",
 ]);
 const V1_STATUSES = new Set(["analyzed", "unanalyzed", "unavailable"]);
@@ -564,6 +564,8 @@ function checkV1(status, body, askedPurl) {
     issues.push(`v1 severity ${JSON.stringify(body.severity)}`);
   }
   if (!Array.isArray(body.findings)) issues.push("v1 findings is not a list");
+  // A versioned PURL's answer lists its release's files; nothing else does.
+  if ("files" in body && !Array.isArray(body.files)) issues.push("v1 files is not a list");
   // A status that says nothing was found must not carry a level, and one that
   // could not be reached must carry nothing about the artifact at all: reading
   // anything into either is how a caller ends up treating our outage as

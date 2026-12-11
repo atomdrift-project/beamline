@@ -20,8 +20,8 @@ const MAX_INFLIGHT = Number(process.env.MAX_INFLIGHT) || 32;
 // default.
 //
 // Not here, and deliberately: BEAMLINE_KV, TOKENS_KV and BEAMLINE_AE are Worker
-// bindings with no local equivalent, and CF_ZONE_ID / CF_PURGE_TOKEN purge a
-// zone cache this process does not sit behind — /v1/flush reports that as
+// bindings with no local equivalent, and PURGE_ZONES / CF_PURGE_TOKEN purge
+// zone caches this process does not sit behind — /v1/flush reports that as
 // `unconfigured` rather than pretending.
 const TUNABLES = [
   "SCAN_URL",

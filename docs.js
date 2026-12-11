@@ -22,7 +22,7 @@ function docsContent(authRequired, origin, auth) {
   return String.raw`
     <aside class="toc" aria-label="Contents">
       <div class="toc-label">On this page</div>
-      <a href="#start">Start here</a><a href="#lookup">Lookup</a><a href="#analyze">Analyze</a><a href="#flush">Flush</a><a href="#false-positive-budget">False-positive budget</a><a href="#follow">Following references</a><a href="#response">Response</a><a href="#errors">Errors</a>
+      <a href="#start">Start here</a><a href="#lookup">Lookup</a><a href="#analyze">Analyze</a><a href="#appeal">Appeal</a><a href="#false-positive-budget">False-positive budget</a><a href="#follow">Following references</a><a href="#response">Response</a><a href="#errors">Errors</a>
     </aside>
     <main class="content">
       <section id="start">
@@ -32,7 +32,7 @@ function docsContent(authRequired, origin, auth) {
         <table class="endpoint-table" aria-label="Endpoint summary"><thead><tr><th>Method</th><th>Route</th><th>Use it for</th></tr></thead><tbody>
           <tr><td>GET</td><td>/v1/lookup</td><td>Ask whether an artifact is already known.</td></tr>
           <tr><td>POST</td><td>/v1/analyze</td><td>Analyze a PURL, exact URL, or uploaded bytes.</td></tr>
-          <tr><td>POST</td><td>/v1/flush</td><td>Forget every cached answer for an artifact. Token required.</td></tr>
+          <tr><td>POST</td><td>/v1/appeal</td><td>Ask for a second look at a verdict you believe is a false positive. Token required.</td></tr>
         </tbody></table>
         <p class="auth-note">Send <code>Authorization: Bearer …</code> to use your plan&rsquo;s quota (<code>api.atomdrift.com</code> for Zero-Day plans, <code>api.atomdrift.org</code> otherwise); ${auth ? "these examples read it from <code>$ATOMDRIFT_TOKEN</code>" : "without a token, calls are limited per IP"}.</p>
         ${authRequired ? '<div class="note"><strong>Authentication is required.</strong> Send your key as <code>Authorization: Bearer …</code>.</div>' : ""}
@@ -94,12 +94,19 @@ function docsContent(authRequired, origin, auth) {
         <p>Archives, binaries, and source, up to 100 MiB.</p>
       </section>
 
-      <section id="flush"><h2><a class="heading-link" href="#flush">Flush</a></h2>
-        <p><code>POST /v1/flush</code> clears cached verdicts for one artifact (<code>?purl=</code>, <code>?url=</code>, or <code>?sha256=</code>) across all names and follow policies. Token required; returns <code>keys_dropped: 0</code> if uncached.</p>
+      <section id="appeal"><h2><a class="heading-link" href="#appeal">Appeal</a></h2>
+        <p><code>POST /v1/appeal?sha256=…</code> asks for a priority review of a verdict you believe is a false positive. Use the <code>sha256</code> from the lookup or analyze answer. Token required; limited to two a second.</p>
         <div class="runner">
           <pre><code>curl -X POST \
   -H "Authorization: Bearer $ATOMDRIFT_TOKEN" \
-  "${origin}/v1/flush?purl=pkg%3Anpm%2Faxios%401.22.0"</code></pre></div>
+  "${origin}/v1/appeal?sha256=4997e59e134f01f8b7fbd7ff94e71fe61ee46d6646f404a3344f758c4a5a31f8"</code></pre></div>
+        <ul class="meanings">
+          <li><code>status: "queued"</code> — the appeal is open. A ruling that changes the verdict replaces cached answers itself.</li>
+          <li><code>status: "upheld"</code> — your earlier appeal of these bytes was reviewed and the verdict stands. Each organization gets one review per artifact.</li>
+          <li><code>status: "cleared"</code> — these bytes are already ruled benign; <a href="#refresh-sample">refresh</a> to see it now.</li>
+          <li><code>status: "unanalyzed"</code> — these bytes have not been analyzed; analyze them first.</li>
+          <li><code>status: "unavailable"</code> — the appeal could not be filed; retry later.</li>
+        </ul>
       </section>
 
       <section id="false-positive-budget"><h2><a class="heading-link" href="#false-positive-budget">False-positive budget</a></h2>
@@ -138,7 +145,7 @@ POST /v1/analyze?url=…&amp;level=7</code></pre>
         </ul>
         <table class="endpoint-table" aria-label="Optional response fields"><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody>
           <tr><td>reason</td><td>One-sentence summary of the analysis.</td></tr>
-          <tr><td>label</td><td>Human ruling on these exact bytes: <code>good</code>, <code>bad</code>, or <code>dual-use</code>. <code>good</code> makes <code>fires_at</code> <code>-1</code>, <code>bad</code> makes it <code>0</code>, <code>dual-use</code> makes <code>severity</code> <code>dual-use</code>. A cached lookup shows a new ruling once flushed or expired (up to 3 days); <a href="#refresh-sample">refresh</a> to see it now.</td></tr>
+          <tr><td>label</td><td>Human ruling on these exact bytes: <code>good</code>, <code>bad</code>, or <code>dual-use</code>. <code>good</code> makes <code>fires_at</code> <code>-1</code>, <code>bad</code> makes it <code>0</code>, <code>dual-use</code> makes <code>severity</code> <code>dual-use</code>. A cached lookup shows a new ruling within minutes, or when it expires (up to 3 days); <a href="#refresh-sample">refresh</a> to see it now.</td></tr>
           <tr><td>findings</td><td>Up to three findings explaining <code>fires_at</code> (<code>intel/</code> ids cite threat feeds or hostile dependencies).</td></tr>
           <tr><td>schema</td><td>Response shape version (currently <code>3</code>); pass <code>?min_schema=</code> to skip older cached answers.</td></tr>
         </tbody></table>
@@ -156,7 +163,7 @@ POST /v1/analyze?url=…&amp;level=7</code></pre>
           <tr><td>400</td><td>Invalid request parameters or body.</td></tr>
           <tr><td>401</td><td>Bearer token missing or invalid.</td></tr>
           <tr><td>413</td><td>Over 50 artifacts in one lookup, or upload over 100 MiB.</td></tr>
-          <tr><td>429</td><td><code>quota_exceeded</code>: daily quota spent (1,024/day anonymous, 2,048/day with a free token; <a href="${CONSOLE}plans">see plans</a>) — wait out <code>Retry-After</code>.</td></tr>
+          <tr><td>429</td><td><code>quota_exceeded</code>: daily quota spent (1,024/day anonymous, 2,048/day with a free token; <a href="${CONSOLE}plans">see plans</a>) — wait out <code>Retry-After</code>. <code>rate_limited</code>: over two appeals a second — wait out <code>Retry-After</code>.</td></tr>
         </tbody></table>
       </section>
 

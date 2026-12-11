@@ -1,7 +1,8 @@
 # Beamline API
 
 Beamline tells you whether a software artifact is hostile. `/v1/lookup` reports
-what is already known, `/v1/analyze` finds out, and `/v1/flush` forgets.
+what is already known, `/v1/analyze` finds out, and `/v1/appeal` asks for a
+second look.
 
 ```
 GET  /v1/lookup?purl={purl}                 what is known about a release
@@ -14,8 +15,9 @@ POST /v1/analyze?url={url}                  analyze what a URL serves
 POST /v1/analyze?sha256={64hex}&refresh=1   re-analyze bytes already held
 POST /v1/analyze                            analyze the request body
 
-POST /v1/flush?purl=|url=|sha256=           forget the cached answers for one
-                                            artifact; token required
+POST /v1/appeal?sha256={64hex}              ask for a second look at a verdict
+                                            you believe is a false positive;
+                                            token required
 
 GET  /healthz                               liveness
 ```
@@ -27,7 +29,7 @@ what comes back `unanalyzed`.
 ## Authentication
 
 A token is optional for lookups and analyses. Send one as
-`Authorization: Bearer …` to raise your quota. `/v1/flush` always requires one.
+`Authorization: Bearer …` to raise your quota. `/v1/appeal` always requires one.
 Get a token at https://console.atomdrift.com/.
 
 A self-hosted deployment may require a token on every API route. Your token
@@ -279,34 +281,37 @@ question.
 `follow` therefore limits what a new analysis does. It does not hide what an
 earlier, wider analysis found.
 
-## POST /v1/flush
+## POST /v1/appeal
 
-Forgets every cached answer for one artifact, named by exactly one of `?purl=`,
-`?url=`, or `?sha256=`. Requires a token.
+Asks for a priority review of a verdict you believe is a false positive. Name
+the bytes by `?sha256=`, which every lookup and analyze answer carries.
+Requires a token.
 
 ```
 $ curl -X POST -H "Authorization: Bearer $TOKEN" \
-    'https://api.atomdrift.org/v1/flush?purl=pypi/ddtrace@3.18.1'
-{"status":"flushed",
- "caches":{"edge":{"dropped":4},
-           "kv":{"dropped":4},
-           "zone":{"purge":"ok","purged":42}},
- "locators":[{"locator":"purl=pkg:pypi/ddtrace@3.18.1","dropped":2},
-             {"locator":"sha256=46b28db6…","dropped":1},
-             {"locator":"url=https://files.pythonhosted.org/…","dropped":1}],
- "keys_examined":42,"keys_dropped":4}
+    'https://api.atomdrift.org/v1/appeal?sha256=46b28db6…'
+{"status":"queued","sha256":"46b28db6…"}
 ```
 
-- Flushing by one name clears the artifact under all its names and every
-  `follow` policy. `locators` lists the names reached.
-- Nothing is re-analyzed. The next `/v1/lookup` fetches the current answer,
-  including any `label` added since, and caches it again.
-- `keys_dropped` counts the cached answers removed. Flushing something never
-  cached is a `200` with `keys_dropped: 0`.
-- A `502` with `purge_failed` means some locations may still hold the old
-  answer. Retry.
-- An old answer can still be served for up to a minute after a flush. Flush
-  again a minute later when that matters.
+The answer is always a `200`, and `status` says what happened:
+
+| `status` | means | what to do |
+| --- | --- | --- |
+| `queued` | The appeal is open and will be reviewed ahead of routine work. | Nothing. A ruling that changes the verdict replaces the cached answers itself. |
+| `upheld` | Your earlier appeal of these bytes was reviewed, and the verdict stands. | Nothing. Appealing again does not reopen it. |
+| `cleared` | These bytes are already ruled benign. | Re-analyze by digest with [`refresh=1`](#re-analyzing-by-digest) to see the ruling now. |
+| `unanalyzed` | Beamline does not hold these bytes. | Analyze them, then appeal. |
+| `unavailable` | The appeal could not be filed. `cause` says why, as in [Status and severity](#status-and-severity). | Retry later. |
+
+- An appeal is about exact bytes, so it takes no `purl` or `url`. An archive's
+  review covers the files inside it.
+- Each organization gets one review per artifact. Appealing again while the
+  appeal is open answers `queued` and changes nothing.
+- Appeals are limited to two a second per organization, with short bursts
+  allowed. Past that, the answer is a `429` with code `rate_limited` and a
+  `Retry-After`.
+- An appeal is a claim, not evidence. The review applies the same standard as
+  any other and can leave the verdict as it was.
 
 ## Status and severity
 
@@ -410,9 +415,8 @@ A person's review outranks the measurement:
 `reason` and `findings` still report what the analysis found, so you can tell a
 ruling that confirms the analysis from one that overturns it.
 
-A new ruling reaches `/v1/lookup` when the cached answer is replaced: when the
-reviewer flushes it (see [POST /v1/flush](#post-v1flush)), or when it expires,
-up to 3 days later. To see it sooner, re-analyze by digest with
+A new ruling reaches `/v1/lookup` when the cached answer is replaced: within
+minutes of the ruling, or when it expires, up to 3 days later. To see it sooner, re-analyze by digest with
 [`refresh=1`](#re-analyzing-by-digest).
 
 ### findings
@@ -517,13 +521,13 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `artifact_too_large` | 413 | Over the 100 MiB upload cap, or over 16 MiB without a `Content-Length`. |
 | `invalid_body` | 400 | The body could not be read. |
 | `refresh_required` | 400 | A SHA-256 analyze request must include `refresh=1`. |
-| `missing_sha256` | 400 | `refresh=1` without `sha256`. |
+| `missing_sha256` | 400 | `refresh=1`, or an appeal, without `sha256`. |
 | `unauthorized` | 401 | Bad or missing bearer token. |
 | `no_such_route` | 404 | No such route. `message` suggests the likely one. |
 | `method_not_allowed` | 405 | Wrong method. `Allow` names the right one. |
 | `quota_exceeded` | 429 | The daily quota is spent. Wait out `Retry-After`. |
+| `rate_limited` | 429 | Over two appeals a second. Wait out `Retry-After`. |
 | `internal` | 500 | Beamline failed. Retry, and quote `X-Request-Id` if it persists. |
-| `purge_failed` | 502 | A flush did not reach every location. Retry. |
 
 | status | |
 | --- | --- |
@@ -534,9 +538,8 @@ older stored answer is not served; Beamline fetches a current one instead.
 | 405 | Right route, wrong method. `Allow` names the one that works. |
 | 409 | More than one kind of key. |
 | 413 | Too many packages, or an upload over the cap. |
-| 429 | `quota_exceeded`: your daily quota is spent. Wait out `Retry-After`. |
+| 429 | `quota_exceeded` or `rate_limited`. Wait out `Retry-After`. |
 | 500 | `internal`: retry. |
-| 502 | `purge_failed`: retry the flush. |
 
 A package that could not be assessed is a `200` carrying `unavailable`, never a
 `503`.
@@ -571,8 +574,7 @@ A package that could not be assessed is a `200` carrying `unavailable`, never a
   costs one analysis. Uploads and `refresh=1` requests skip the cache.
 - While any of a package answer's `files` is `unanalyzed`, the answer is
   reused for 1 minute; one `unavailable` file makes it uncacheable.
-  Flushing a package also forgets each of its files' digests.
 - `/v1/lookup` has no `refresh`; it ignores the parameter. A `label` or verdict
   that changed after Beamline stored an answer shows once that answer is
-  flushed or expires. `POST /v1/analyze?sha256=…&refresh=1` gets it now.
+  replaced, usually within minutes, or expires. `POST /v1/analyze?sha256=…&refresh=1` gets it now.
 - On a deployment that requires tokens, responses are `Cache-Control: private`.

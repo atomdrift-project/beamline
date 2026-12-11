@@ -32,11 +32,10 @@ BEAMLINE_TOKEN ?=
 # The stress client falls back to ~/.tok/beamline for its bearer token.
 HOPPER_TOKEN ?=
 SCAN_TOKEN ?=
-# CF_ZONE_ID names the zone the API hostname lives in, and CF_PURGE_TOKEN is
-# an API token holding only Cache Purge on that zone. Together they let
-# /v1/flush purge every data center rather than the one it ran in. Either
-# missing leaves the flush local, and the response says so.
-CF_ZONE_ID ?=
+# CF_PURGE_TOKEN (~/.tok/cf-purge) is an API token holding only Cache Purge,
+# on every zone PURGE_ZONES in wrangler.toml lists. It lets /v1/flush purge
+# every data center rather than the one it ran in; missing, the flush stays
+# local and the response says so.
 CF_PURGE_TOKEN ?=
 # Exported so the deploy-cf recipe can pipe a value into wrangler without it
 # ever appearing in a command line, where ps would show it.
@@ -198,7 +197,7 @@ endef
 deploy-cf:
 	@test -n "$(SCAN_URL)" || { echo "SCAN_URL is required"; exit 1; }
 	@test -n "$(KV)" || { echo "KV is required (Cloudflare KV namespace ID)"; exit 1; }
-	KV="$(KV)" TOKENS="$(TOKENS)" SCAN_URL="$(SCAN_URL)" CF_ZONE_ID="$(CF_ZONE_ID)" WRANGLER="$(WRANGLER)" node scripts/deploy-cf.mjs
+	KV="$(KV)" TOKENS="$(TOKENS)" SCAN_URL="$(SCAN_URL)" WRANGLER="$(WRANGLER)" node scripts/deploy-cf.mjs
 	$(call sync_client_token)
 	$(call put_secret,SCAN_TOKEN,scan)
 	$(call put_secret,CF_PURGE_TOKEN,cf-purge)

@@ -228,6 +228,19 @@ test("v1 check: model policy fields are type- and range-checked", () => {
   assert.deepEqual(_test.checkV1(200, sighting, "pkg:npm/fine@1.0.0"), []);
 });
 
+test("v1 check: a package answer may list its release's files", () => {
+  const base = {
+    status: "analyzed",
+    purl: "pkg:pypi/fine@1.0.0",
+    severity: "benign",
+    fires_at: -1,
+    findings: [],
+  };
+  const file = { ...base, file_name: "fine-1.0.0-py3-none-any.whl" };
+  assert.deepEqual(_test.checkV1(200, { ...base, files: [file] }, "pkg:pypi/fine@1.0.0"), []);
+  assert.deepEqual(_test.checkV1(200, { ...base, files: {} }, "pkg:pypi/fine@1.0.0"), ["v1 files is not a list"]);
+});
+
 // The shape measured live: a golang bundle at cutoff 6000 rescores L26437 as
 // suspicious, and scan's LLM gate never ran on it, so no reason came back.
 test("v1 check: a suspicious assessment may arrive without a reason", () => {

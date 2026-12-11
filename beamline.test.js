@@ -226,7 +226,9 @@ test("unknown route is 404 and names the routes", async () => {
   assert.equal(res.status, 404);
   const { error } = await res.json();
   assert.equal(error.code, "no_such_route");
-  assert.match(error.message, /\/v1\/lookup and \/v1\/analyze/);
+  assert.match(error.message, /\/v1\/lookup, \/v1\/analyze and \/v1\/appeal/);
+  // Served, but not offered: callers appeal instead.
+  assert.doesNotMatch(error.message, /flush/);
 });
 
 // The mistake a first-time caller actually makes. `curl /lookup?purl=...` is
@@ -3504,7 +3506,7 @@ function testEnv(url, extra = {}) {
     // Carried through because it decides two things at once: whether a request
     // is authenticated at all, and what cache scope the answer goes out with.
     BEAMLINE_TOKEN: extra.BEAMLINE_TOKEN,
-    CF_ZONE_ID: extra.CF_ZONE_ID,
+    PURGE_ZONES: extra.PURGE_ZONES,
     CF_PURGE_TOKEN: extra.CF_PURGE_TOKEN,
     HOPPER_POLL_MS: extra.HOPPER_POLL_MS ?? "10",
     SCAN_TIMEOUT_MS: extra.SCAN_TIMEOUT_MS ?? "2000",
@@ -6036,12 +6038,16 @@ test("flush drops every key an artifact is filed under, and its children", async
   assert.equal(followCandidates("references").length > 1, true);
 });
 
-test("flush purges every examined key from the zone, and reports a purge that failed", async () => {
+test("flush purges every examined key under every hostname, each in its own zone", async () => {
   const { v1CachePath } = _test;
   const SHA = "d".repeat(64);
   const document = JSON.stringify({ sha256: SHA, ml: { lvl: 1, eng: "e" }, fires_at: 0 });
-  const zone = "0123456789abcdef0123456789abcdef";
-  const env = testEnv(DEAD, { cache: _test.memoryCache(), CF_ZONE_ID: zone, CF_PURGE_TOKEN: "purge-token" });
+  // Two zones, one holding two hostnames: the shape of a Worker attached to
+  // api.isotope13.ai and poc.api.isotope13.ai beside a hostname elsewhere.
+  const home = "0123456789abcdef0123456789abcdef";
+  const away = "fedcba9876543210fedcba9876543210";
+  const PURGE_ZONES = { beamline: home, "api.example": away, "alt.example": away };
+  const env = testEnv(DEAD, { cache: _test.memoryCache(), PURGE_ZONES, CF_PURGE_TOKEN: "purge-token" });
   await env.cache.put(
     new Request(`http://beamline${v1CachePath(SHA, [], "references")}`),
     new Response(document, { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } }),
@@ -6054,41 +6060,95 @@ test("flush purges every examined key from the zone, and reports a purge that fa
     calls.push({ url: String(url), init });
     return answer();
   };
+  const flush = (host = "beamline") =>
+    handle(new Request(`http://${host}/v1/flush?sha256=${SHA}`, { method: "POST", headers: { authorization: `Bearer ${KNOWN_TOKEN}` } }), env, noopCtx());
   try {
-    const res = await handle(withToken(`/v1/flush?sha256=${SHA}`, { method: "POST" }), env, noopCtx());
+    const res = await flush();
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.deepEqual(body.caches, {
       edge: { dropped: 1 },
       kv: { dropped: 0 },
-      zone: { purge: "ok", purged: body.keys_examined },
+      zone: { purge: "ok", purged: 3 * body.keys_examined },
     });
 
-    // One locator, both `full` shapes of every policy: examined, not dropped,
-    // is what goes to the zone — the copy that matters is in another colo.
-    const files = calls.flatMap((c) => JSON.parse(c.init.body).files);
-    assert.equal(files.length, body.keys_examined);
-    assert.ok(files.includes(`http://beamline${v1CachePath(SHA, [], "references")}`));
-    assert.ok(files.every((f) => f.startsWith("http://beamline/")));
+    // Every examined path, not only the one this colo held, under every
+    // hostname, sent to that hostname's own zone: a zone's purge matches
+    // nothing on another zone's hostnames, and still answers success.
+    const sent = (zone) =>
+      calls.filter((c) => c.url === `https://api.cloudflare.com/client/v4/zones/${zone}/purge_cache`).flatMap((c) => JSON.parse(c.init.body).files);
+    const key = v1CachePath(SHA, [], "references");
+    assert.equal(sent(home).length, body.keys_examined);
+    assert.ok(sent(home).every((f) => f.startsWith("https://beamline/")));
+    assert.ok(sent(home).includes(`https://beamline${key}`));
+    assert.equal(sent(away).length, 2 * body.keys_examined);
+    assert.ok(sent(away).includes(`https://api.example${key}`) && sent(away).includes(`https://alt.example${key}`));
+    assert.ok(!sent(away).some((f) => f.startsWith("https://beamline/")), "a hostname was purged in a zone it is not in");
     for (const c of calls) {
-      assert.equal(c.url, `https://api.cloudflare.com/client/v4/zones/${zone}/purge_cache`);
       assert.equal(c.init.method, "POST");
       assert.equal(c.init.headers.authorization, "Bearer purge-token");
       assert.ok(JSON.parse(c.init.body).files.length <= 30, "the purge API takes at most 30 URLs per call");
     }
 
-    // A refusal is the caller's to see, because half a flush is not a flush.
-    answer = () => new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }), { status: 403 });
-    const denied = await handle(withToken(`/v1/flush?sha256=${SHA}`, { method: "POST" }), env, noopCtx());
+    // A flush through a hostname the list does not name still purges every
+    // listed one, and is reported failed: its own copies elsewhere survive.
+    calls.length = 0;
+    const unlisted = await flush("other.example");
+    assert.equal(unlisted.status, 502);
+    assert.equal((await unlisted.json()).error.code, "purge_failed");
+    assert.equal(sent(away).length, 2 * body.keys_examined);
+
+    // A refusal from any one zone is the caller's to see, because half a
+    // flush is not a flush.
+    answer = (url) => url.includes(away)
+      ? new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }), { status: 403 })
+      : new Response(JSON.stringify({ success: true, errors: [], result: {} }), { status: 200 });
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), init });
+      return answer(String(url));
+    };
+    const denied = await flush();
     assert.equal(denied.status, 502);
     assert.equal((await denied.json()).error.code, "purge_failed");
 
     // So is a network that never answered.
-    answer = () => {
+    globalThis.fetch = async () => {
       throw new TypeError("fetch failed");
     };
-    const dark = await handle(withToken(`/v1/flush?sha256=${SHA}`, { method: "POST" }), env, noopCtx());
-    assert.equal(dark.status, 502);
+    assert.equal((await flush()).status, 502);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("PURGE_ZONES: absent is unconfigured, malformed fails the flush rather than purging part of it", async () => {
+  const { purgeZoneHosts } = _test;
+  assert.deepEqual([...purgeZoneHosts(undefined)], []);
+  assert.deepEqual([...purgeZoneHosts("")], []);
+  const zone = "0123456789abcdef0123456789abcdef";
+  assert.deepEqual([...purgeZoneHosts(JSON.stringify({ "a.example": zone, "b.example": zone }))], [[zone, ["a.example", "b.example"]]]);
+  for (const bad of [{ "a.example": "not-a-zone" }, { "A.example": zone }, { "a.example/x": zone }, ["a.example"], "{", { "a.example": zone, "b.example": 7 }]) {
+    assert.equal(purgeZoneHosts(bad), null, JSON.stringify(bad));
+  }
+
+  const SHA = "d".repeat(64);
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ success: true, errors: [], result: {} }), { status: 200 });
+  };
+  try {
+    const flush = async (extra) =>
+      (await handle(withToken(`/v1/flush?sha256=${SHA}`, { method: "POST" }), testEnv(DEAD, { cache: _test.memoryCache(), ...extra }), noopCtx()));
+    const quiet = await flush({ CF_PURGE_TOKEN: "purge-token" });
+    assert.equal(quiet.status, 200);
+    assert.deepEqual((await quiet.json()).caches.zone, { purge: "unconfigured", purged: 0 });
+    const tokenless = await flush({ PURGE_ZONES: { beamline: zone } });
+    assert.deepEqual((await tokenless.json()).caches.zone, { purge: "unconfigured", purged: 0 });
+    const broken = await flush({ PURGE_ZONES: { beamline: "nope" }, CF_PURGE_TOKEN: "purge-token" });
+    assert.equal(broken.status, 502);
+    assert.equal(calls, 0, "a malformed list purged something");
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -6263,7 +6323,7 @@ test("a namespace that cannot be read does not take the API down", async () => {
 
 test("a zone purge that hits a transient 5xx is retried, not reported failed", async () => {
   const SHA = "e".repeat(64);
-  const env = testEnv(DEAD, { cache: _test.memoryCache(), CF_ZONE_ID: "0123456789abcdef0123456789abcdef", CF_PURGE_TOKEN: "purge-token" });
+  const env = testEnv(DEAD, { cache: _test.memoryCache(), PURGE_ZONES: { beamline: "0123456789abcdef0123456789abcdef" }, CF_PURGE_TOKEN: "purge-token" });
   let calls = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => {
@@ -6916,6 +6976,135 @@ test("release files: after a lookup caches one file judged, /v1/analyze still as
     const last = (await res.text()).trim().split("\n").map(JSON.parse).at(-1);
     assert.equal(worker.hits.analyze, 1, "the cached lookup did not stand in for the analysis");
     assert.deepEqual(last.files.map((f) => f.status), ["analyzed", "analyzed"]);
+  } finally {
+    await worker.close();
+  }
+});
+
+// ─── Appeals ──────────────────────────────────────────────────────────────
+//
+// Beamline files an appeal through a worker, which holds the hopper
+// credential beamline does not. These stand in for workers.
+
+async function appealWorker(answer) {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    await readReq(req);
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    seen.push({ method: req.method, path: url.pathname, sha256: url.searchParams.get("sha256"), oid: url.searchParams.get("oid"), authorization: req.headers.authorization || "" });
+    const { status = 200, body } = answer(url);
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(typeof body === "string" ? body : JSON.stringify(body));
+  });
+  return { ...(await listen(server)), seen };
+}
+
+const APPEAL_SHA = "a".repeat(64);
+
+function appeal(env, query = `?sha256=${APPEAL_SHA}`, init = { method: "POST" }) {
+  return handle(withToken(`/v1/appeal${query}`, init), env, noopCtx());
+}
+
+test("appeal: refuses a GET, a missing token and a bad digest without asking a worker", async () => {
+  const worker = await appealWorker(() => ({ body: { status: "queued" } }));
+  const env = testEnv(DEAD, { SCAN_URL: worker.url });
+  try {
+    assert.equal((await appeal(env, `?sha256=${APPEAL_SHA}`, { method: "GET" })).status, 405);
+    const anon = await handle(new Request(`http://beamline/v1/appeal?sha256=${APPEAL_SHA}`, { method: "POST" }), env, noopCtx());
+    assert.equal(anon.status, 401);
+    assert.equal((await (await appeal(env, "")).json()).error.code, "missing_sha256");
+    assert.equal((await (await appeal(env, "?purl=pkg%3Anpm%2Fx%401")).json()).error.code, "missing_sha256");
+    assert.equal((await (await appeal(env, "?sha256=nothex")).json()).error.code, "invalid_sha256");
+    assert.equal(worker.seen.length, 0);
+  } finally {
+    await worker.close();
+  }
+});
+
+test("appeal: files the digest and the caller's org with a worker, and relays hopper's answer", async () => {
+  for (const status of ["queued", "upheld", "cleared", "unanalyzed"]) {
+    const worker = await appealWorker(() => ({ body: { status, sha256: APPEAL_SHA } }));
+    const env = { ...testEnv(DEAD, { SCAN_URL: worker.url }), SCAN_TOKEN: "scan-secret" };
+    try {
+      const res = await appeal(env, `?sha256=${APPEAL_SHA.toUpperCase()}`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await res.json(), { status, sha256: APPEAL_SHA });
+      assert.deepEqual(worker.seen, [{ method: "POST", path: "/v1/appeal", sha256: APPEAL_SHA, oid: "testorg", authorization: "Bearer scan-secret" }]);
+    } finally {
+      await worker.close();
+    }
+  }
+});
+
+test("appeal: our own token appeals as one org, and never forwards the caller's token", async () => {
+  const worker = await appealWorker(() => ({ body: { status: "queued" } }));
+  const env = testEnv(DEAD, { SCAN_URL: worker.url, BEAMLINE_TOKEN: "ops-secret" });
+  try {
+    const res = await handle(new Request(`http://beamline/v1/appeal?sha256=${APPEAL_SHA}`, { method: "POST", headers: { authorization: "Bearer ops-secret" } }), env, noopCtx());
+    assert.equal((await res.json()).status, "queued");
+    assert.equal(worker.seen[0].oid, "atomdrift");
+    assert.doesNotMatch(worker.seen[0].authorization, /ops-secret/);
+  } finally {
+    await worker.close();
+  }
+});
+
+test("appeal: passes over a worker without the route or with a nonsense answer", async () => {
+  const old = await appealWorker(() => ({ status: 404, body: { error: { code: "not_found" } } }));
+  const odd = await appealWorker(() => ({ body: { status: "flushed" } }));
+  const good = await appealWorker(() => ({ body: { status: "queued" } }));
+  const env = testEnv(DEAD, { SCAN_URL: `${old.url},${odd.url},${good.url}` });
+  try {
+    assert.equal((await (await appeal(env)).json()).status, "queued");
+    assert.deepEqual([old.seen.length, odd.seen.length, good.seen.length], [1, 1, 1]);
+  } finally {
+    await Promise.all([old.close(), odd.close(), good.close()]);
+  }
+});
+
+test("appeal: a worker's outage is relayed at once, since every worker files to one hopper", async () => {
+  const first = await appealWorker(() => ({ body: { status: "unavailable", cause: "unreachable" } }));
+  const second = await appealWorker(() => ({ body: { status: "queued" } }));
+  const env = testEnv(DEAD, { SCAN_URL: `${first.url},${second.url}` });
+  try {
+    assert.deepEqual(await (await appeal(env)).json(), { status: "unavailable", sha256: APPEAL_SHA, cause: "unreachable" });
+    assert.equal(second.seen.length, 0);
+  } finally {
+    await Promise.all([first.close(), second.close()]);
+  }
+});
+
+test("appeal: a worker's refusal is the caller's answer, and no worker at all is unavailable", async () => {
+  const refusing = await appealWorker(() => ({ status: 400, body: { error: { code: "invalid_oid", message: "Invalid oid." } } }));
+  try {
+    const res = await appeal(testEnv(DEAD, { SCAN_URL: refusing.url }));
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error.code, "invalid_oid");
+  } finally {
+    await refusing.close();
+  }
+  const dead = await (await appeal(testEnv(DEAD))).json();
+  assert.deepEqual(dead, { status: "unavailable", sha256: APPEAL_SHA, cause: "unreachable" });
+  const none = await (await appeal(testEnv(DEAD, { SCAN_URL: "" }))).json();
+  assert.equal(none.cause, "no_workers");
+});
+
+test("appeal: the rate limit refuses past it, keyed by org, and admits when it cannot count", async () => {
+  const worker = await appealWorker(() => ({ body: { status: "queued" } }));
+  const keys = [];
+  const limited = { limit: async ({ key }) => (keys.push(key), { success: false }) };
+  const broken = { limit: async () => { throw new Error("binding down"); } };
+  try {
+    const res = await appeal({ ...testEnv(DEAD, { SCAN_URL: worker.url }), APPEAL_LIMIT: limited });
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("retry-after"), "10");
+    assert.equal((await res.json()).error.code, "rate_limited");
+    assert.deepEqual(keys, ["testorg"]);
+    assert.equal(worker.seen.length, 0);
+
+    const admitted = await appeal({ ...testEnv(DEAD, { SCAN_URL: worker.url }), APPEAL_LIMIT: broken });
+    assert.equal((await admitted.json()).status, "queued");
   } finally {
     await worker.close();
   }

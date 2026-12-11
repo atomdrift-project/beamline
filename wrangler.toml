@@ -49,6 +49,16 @@ class_name = "Quota"
 tag = "v1"
 new_sqlite_classes = ["Quota"]
 
+# Two appeals a second per org (APPEAL_PERIOD_S in beamline.js). The binding
+# counts per colo over ten or sixty seconds, so this is twenty per ten: a
+# caller may burst. That is enough, because hopper holds each org to one
+# review per artifact. The namespace id is any integer unique in the account.
+# Beamline admits every appeal when this binding is missing or failing.
+[[ratelimits]]
+name = "APPEAL_LIMIT"
+namespace_id = "1001"
+simple = { limit = 20, period = 10 }
+
 [observability]
 enabled = true
 head_sampling_rate = 1
@@ -76,10 +86,28 @@ SCAN_TIMEOUT_MS = "1800000"
 # Detections ship several times a day, so this is deliberately not the lever for
 # picking them up — three days of L0 would sit in front of any of them. Purging
 # the artifacts a new detection actually changes is: POST /v1/flush, which
-# clears every data center when CF_ZONE_ID and CF_PURGE_TOKEN are deployed and
-# only the one it ran in otherwise.
+# clears every data center when CF_PURGE_TOKEN is deployed and PURGE_ZONES
+# below lists every hostname, and only the one it ran in otherwise.
 VERDICT_MAX_AGE = "259200"
 # How long a verdict stays in Workers KV, the layer behind it. Measured from the
 # write; a read does not extend it. Written without an expiry a verdict is
 # stored forever, and a key whose spelling stops being read is never reclaimed.
 KV_MAX_AGE = "7776000"
+
+# Every hostname beamline answers on, and the Cloudflare zone it belongs to.
+# /v1/flush purges each hostname's URLs in that hostname's zone.
+#
+# Both halves are needed because of how Cloudflare behaves, measured
+# 2026-12-11: the edge cache is partitioned by zone, so each hostname keeps its
+# own copy of every answer; and a zone's purge matches only URLs on its own
+# hostnames, silently succeeding on anything else. A hostname attached to the
+# Worker but missing here keeps its copies until they expire, and a flush that
+# arrives through one reports `purge_failed` until it is added. Zone IDs are not
+# secrets; they live here so no deploy-time variable can override them.
+# CF_PURGE_TOKEN needs Cache Purge on every zone below.
+[vars.PURGE_ZONES]
+"api.atomdrift.org" = "434c1a3d677971e5cd742756a306aad2"
+"api.atomdrift.com" = "ffcbd1c0536b6f44a4d2bf695332e816"
+"api.isotope13.ai" = "37b84620feabf790210f735a1ab1e59f"
+"poc.api.isotope13.ai" = "37b84620feabf790210f735a1ab1e59f"
+"api.isotope13.io" = "2a8a73ecf79faca0b0b1c98ae82f736b"
