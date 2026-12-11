@@ -1521,6 +1521,7 @@ function v1Unavailable(sha, locator, cause = null) {
     findings: [],
     engine_version: null,
     analyzed_at: null,
+    ingested_at: null,
   };
   if (locator?.type === "url") row.url = locator.value;
   return compactV1Row(row);
@@ -2605,9 +2606,12 @@ function v1Error(status, code, message) {
   });
 }
 
-// How long a worker gets to file an appeal. It allows hopper two tries of five
-// seconds each, so this covers both and the hop.
-const APPEAL_TIMEOUT_MS = 15_000;
+// How long a worker gets to file an appeal. A worker gives hopper at most two
+// tries, retrying only one that fails fast, so ten seconds and a hundred
+// milliseconds is its longest answer; this covers that and the hop, and no
+// more, because a hung worker costs every appeal this long until its breaker
+// opens. Prism's own timeout (appealTimeout) allows two of these.
+const APPEAL_TIMEOUT_MS = 12_000;
 // The period of the APPEAL_LIMIT binding: two appeals a second per org,
 // counted as twenty per ten seconds, the shortest period the binding offers.
 // So a caller may burst twenty; hopper's one review per org per artifact is
@@ -2616,6 +2620,9 @@ const APPEAL_PERIOD_S = 10;
 // The org our own tokens appeal as: they carry none, and one review per
 // artifact is the right bound for them too.
 const OWN_APPEAL_OID = "atomdrift";
+// The shape of an address our own site may say a visitor appealed from. A
+// shape only: the worker parses it, and refuses one that is not an address.
+const APPEAL_IP_RE = /^[0-9A-Fa-f:.]{2,45}$/;
 // What hopper answers about an appeal it received.
 const APPEAL_STATUSES = new Set(["queued", "upheld", "cleared", "unanalyzed"]);
 
@@ -2627,7 +2634,13 @@ const APPEAL_STATUSES = new Set(["queued", "upheld", "cleared", "unanalyzed"]);
 // worker and the worker files it. Hopper decides the answer, because only it
 // knows whether it holds these bytes, whether they are already ruled benign,
 // and whether this org's appeal of them was already heard. What travels is the
-// digest and the org id, never the caller's token.
+// digest, the org id and who appealed, never the caller's token.
+//
+// Who appealed is for the operators who answer it: a customer's token
+// fingerprint (the same one analytics files their requests under), or, when
+// our own site appeals on a visitor's behalf, the visitor's address as the site
+// passes it in ?ip=. Only our own tokens may pass one: from a customer it would
+// be a claim about someone else, and is refused.
 //
 // Every answer is a 200 whose `status` says what happened, as a lookup's does.
 // A worker 404 is a worker that predates the route and is passed over without
@@ -2646,14 +2659,22 @@ async function handleV1Appeal(env, ctx, url) {
     return v1Error(400, "missing_sha256", "Appeal by ?sha256=. Every lookup and analyze answer names the artifact's sha256.");
   }
   if (!SHA_RE.test(sha256)) return v1Error(400, "invalid_sha256", "sha256 must be 64 hexadecimal characters.");
+  const ip = url.searchParams.get("ip");
+  if (ip !== null && (ctx.org || !APPEAL_IP_RE.test(ip))) {
+    return v1Error(400, "invalid_ip", ctx.org ? "ip is not accepted on this token." : "ip must be an IPv4 or IPv6 address.");
+  }
   const oid = ctx.org?.oid || OWN_APPEAL_OID;
+  const who = ctx.org ? { token: ctx.org.tid } : ip ? { ip } : {};
   const t0 = Date.now();
+  // The outcome rides X-Beamline-Source into the request's analytics point, so
+  // appeals that never reached hopper (`appeal:unavailable`) can be counted:
+  // hopper sees only the ones that did, and the workers between push no
+  // metrics of their own.
   const answer = (status, fields = {}) => {
-    logLine("v1_appeal", { rid: ctx.rid, sha256, oid, status, ms: Date.now() - t0, ...fields });
-    return new Response(JSON.stringify({ status, sha256, ...(fields.cause ? { cause: fields.cause } : {}) }), {
-      status: 200,
-      headers: { "content-type": "application/json", "cache-control": "no-store" },
-    });
+    logLine("v1_appeal", { rid: ctx.rid, sha256, oid, ...who, status, ms: Date.now() - t0, ...fields });
+    const headers = { "content-type": "application/json", "cache-control": "no-store", "x-beamline-source": `appeal:${status}` };
+    if (fields.worker) headers["x-beamline-worker"] = fields.worker;
+    return new Response(JSON.stringify({ status, sha256, ...(fields.cause ? { cause: fields.cause } : {}) }), { status: 200, headers });
   };
 
   // A binding that is missing or failing admits: an appeal is cheap to accept
@@ -2673,7 +2694,7 @@ async function handleV1Appeal(env, ctx, url) {
   }
 
   const workers = scanWorkers(env, ctx.pin);
-  const path = `/v1/appeal?sha256=${sha256}&oid=${encodeURIComponent(oid)}`;
+  const path = `/v1/appeal?${new URLSearchParams({ sha256, oid, ...who })}`;
   for (const base of workers) {
     const worker = hostOf(base);
     try {
@@ -2690,7 +2711,7 @@ async function handleV1Appeal(env, ctx, url) {
       }
       if (answered.status >= 400 && answered.status < 500) {
         breakerFor(base).ok();
-        logLine("v1_appeal", { rid: ctx.rid, sha256, oid, status: answered.status, worker, ms: Date.now() - t0 });
+        logLine("v1_appeal", { rid: ctx.rid, sha256, oid, ...who, status: answered.status, worker, ms: Date.now() - t0 });
         return new Response(answered.body, {
           status: answered.status,
           headers: { "content-type": "application/json", "cache-control": "no-store" },

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -6991,7 +6992,15 @@ async function appealWorker(answer) {
   const server = createServer(async (req, res) => {
     await readReq(req);
     const url = new URL(req.url || "/", "http://127.0.0.1");
-    seen.push({ method: req.method, path: url.pathname, sha256: url.searchParams.get("sha256"), oid: url.searchParams.get("oid"), authorization: req.headers.authorization || "" });
+    seen.push({
+      method: req.method,
+      path: url.pathname,
+      sha256: url.searchParams.get("sha256"),
+      oid: url.searchParams.get("oid"),
+      token: url.searchParams.get("token"),
+      ip: url.searchParams.get("ip"),
+      authorization: req.headers.authorization || "",
+    });
     const { status = 200, body } = answer(url);
     res.writeHead(status, { "content-type": "application/json" });
     res.end(typeof body === "string" ? body : JSON.stringify(body));
@@ -7029,8 +7038,14 @@ test("appeal: files the digest and the caller's org with a worker, and relays ho
       const res = await appeal(env, `?sha256=${APPEAL_SHA.toUpperCase()}`);
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("cache-control"), "no-store");
+      // What the analytics point files the outcome under.
+      assert.equal(res.headers.get("x-beamline-source"), `appeal:${status}`);
       assert.deepEqual(await res.json(), { status, sha256: APPEAL_SHA });
-      assert.deepEqual(worker.seen, [{ method: "POST", path: "/v1/appeal", sha256: APPEAL_SHA, oid: "testorg", authorization: "Bearer scan-secret" }]);
+      // The org, and the token by the fingerprint analytics knows it by.
+      const tid = createHash("sha256").update(KNOWN_TOKEN).digest("hex").slice(0, 16);
+      assert.deepEqual(worker.seen, [
+        { method: "POST", path: "/v1/appeal", sha256: APPEAL_SHA, oid: "testorg", token: tid, ip: null, authorization: "Bearer scan-secret" },
+      ]);
     } finally {
       await worker.close();
     }
@@ -7044,7 +7059,33 @@ test("appeal: our own token appeals as one org, and never forwards the caller's 
     const res = await handle(new Request(`http://beamline/v1/appeal?sha256=${APPEAL_SHA}`, { method: "POST", headers: { authorization: "Bearer ops-secret" } }), env, noopCtx());
     assert.equal((await res.json()).status, "queued");
     assert.equal(worker.seen[0].oid, "atomdrift");
+    assert.equal(worker.seen[0].token, null);
+    assert.equal(worker.seen[0].ip, null);
     assert.doesNotMatch(worker.seen[0].authorization, /ops-secret/);
+  } finally {
+    await worker.close();
+  }
+});
+
+test("appeal: our own site names the visitor's address, which a customer may not", async () => {
+  const worker = await appealWorker(() => ({ body: { status: "queued" } }));
+  const env = testEnv(DEAD, { SCAN_URL: worker.url, BEAMLINE_TOKEN: "ops-secret" });
+  const own = (ip) =>
+    handle(
+      new Request(`http://beamline/v1/appeal?sha256=${APPEAL_SHA}&ip=${encodeURIComponent(ip)}`, { method: "POST", headers: { authorization: "Bearer ops-secret" } }),
+      env,
+      noopCtx(),
+    );
+  try {
+    assert.equal((await (await own("2001:db8::7")).json()).status, "queued");
+    assert.deepEqual([worker.seen[0].oid, worker.seen[0].ip, worker.seen[0].token], ["atomdrift", "2001:db8::7", null]);
+    for (const bad of ["", "203.0.113.9&oid=evil", "<script>", "1".repeat(46)]) {
+      assert.equal((await (await own(bad)).json()).error.code, "invalid_ip", bad);
+    }
+    const customer = await appeal({ ...env, BEAMLINE_TOKEN: "" }, `?sha256=${APPEAL_SHA}&ip=203.0.113.9`);
+    assert.equal(customer.status, 400);
+    assert.equal((await customer.json()).error.code, "invalid_ip");
+    assert.equal(worker.seen.length, 1);
   } finally {
     await worker.close();
   }
@@ -7084,7 +7125,9 @@ test("appeal: a worker's refusal is the caller's answer, and no worker at all is
   } finally {
     await refusing.close();
   }
-  const dead = await (await appeal(testEnv(DEAD))).json();
+  const deadRes = await appeal(testEnv(DEAD));
+  assert.equal(deadRes.headers.get("x-beamline-source"), "appeal:unavailable");
+  const dead = await deadRes.json();
   assert.deepEqual(dead, { status: "unavailable", sha256: APPEAL_SHA, cause: "unreachable" });
   const none = await (await appeal(testEnv(DEAD, { SCAN_URL: "" }))).json();
   assert.equal(none.cause, "no_workers");

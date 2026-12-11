@@ -130,8 +130,12 @@ public reference: hopper sends it after every ruling, and callers appeal
 instead. `/v1/appeal` needs a recognized token too, is limited per org by
 the `APPEAL_LIMIT` rate-limit binding in `wrangler.toml` (admitted when the
 binding is absent), and goes to a scan worker, which files it in hopper:
-beamline holds no hopper credential and sends only the caller's org id
-(`atomdrift` for our own tokens). `HOPPER_TOKEN` and
+beamline holds no hopper credential and sends the caller's org id
+(`atomdrift` for our own tokens) and who appealed, never the token itself: a
+customer's token fingerprint, or the visitor's address when our own site
+appeals for one with `?ip=` (honoured from our own tokens only; a customer
+token sending it is refused `invalid_ip`). Cyclotron's `/appeals` page shows
+them. `HOPPER_TOKEN` and
 `SCAN_TOKEN` are backend credentials; those may still come from the first
 non-empty line of `~/.tok/<service>`. The deploy recipe uploads backend
 credentials only, so a local token file cannot accidentally turn on client

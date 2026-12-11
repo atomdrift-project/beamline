@@ -103,7 +103,8 @@ $ curl 'https://api.atomdrift.org/v1/lookup?purl=npm/left-pad@1.3.0'
   "findings": [],
   "engine_version": "2.8.0",
   "analyzed_at": "2026-08-01T00:00:00Z",
-  "schema": 3
+  "ingested_at": "2026-07-29T18:20:00Z",
+  "schema": 4
 }
 ```
 
@@ -364,6 +365,7 @@ presence.
 | `traits_version` | string | Revision of the detection rules the verdict was reached under. When omitted, the rules cannot be identified. |
 | `traits_at` | string | RFC 3339. When those rules were written. Later means newer rules. |
 | `analyzed_at` | string | RFC 3339. When the analysis ran. |
+| `ingested_at` | string | RFC 3339. When these bytes were first received. A sample first seen minutes ago can still be found out, so keep its answer briefly; keep one about long-known bytes longer. |
 | `schema` | int | Version of this shape; see [schema and min_schema](#schema-and-min_schema). |
 | `files` | array | For a versioned PURL, every file of the release, each a response object with its `file_name`. See [Releases with several payloads](#releases-with-several-payloads). |
 
@@ -454,7 +456,7 @@ intelligence. For those, Beamline answers with what the feeds say instead of
   "fires_at": 10,
   "likelihood": 0.99,
   "findings": [{"id": "intel/feed/malicious", "crit": 5, "feeds": 2}],
-  "schema": 3
+  "schema": 4
 }
 ```
 
@@ -481,7 +483,7 @@ and returns the measured answer.
 
 ### schema and min_schema
 
-Every answer carries `schema`, the version of its shape: `3` today. An answer
+Every answer carries `schema`, the version of its shape: `4` today. An answer
 without one is `1`. Optional fields can appear without a version change, so
 ignore fields you don't recognize.
 
@@ -493,6 +495,7 @@ older stored answer is not served; Beamline fetches a current one instead.
 | `1` | The original shape. |
 | `2` | `fires_at` is the level; `label` and `findings` say why. A review is `label`, never a sentence in `reason`; outside evidence is an `intel/` finding. `own_fires_at` and `feed` are gone. |
 | `3` | A finding says where the evidence is. A reference names what it points at (`pkg` or `url`, with `sha256` and `fires_at`), and a citation counts its `feeds`. `reason` is only the analysis's own sentence. |
+| `4` | `ingested_at` says when the bytes were first received. |
 
 ## Errors
 
