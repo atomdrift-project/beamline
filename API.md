@@ -552,7 +552,7 @@ A package that could not be assessed is a `200` carrying `unavailable`, never a
 | header | |
 | --- | --- |
 | `X-Request-Id` | Request. Send your own so a request can be found in Beamline's logs; quote it when you ask for support. |
-| `Atomdrift-Origin` | Request. Names your integration: `[a-z0-9-]`, at most 32 characters. Optional. The default is the product token of your `User-Agent`, or `website` for a browser. |
+| `Atomdrift-Origin` | Request. Honoured only from Atomdrift's own services; every other caller's uploads are filed as `api`. |
 | `X-Beamline-Follow` | Response. The `follow` policy that answered, when it is wider than the one you asked for. |
 | `Cache-Control` | Response. How long you may reuse the answer; see [Caching](#caching). |
 | `Content-Type` | Response. `application/json`; `application/x-ndjson` from `/v1/analyze`. |

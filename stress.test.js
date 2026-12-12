@@ -195,6 +195,7 @@ test("v1 check: a well-formed decision passes", () => {
     findings: [{ id: "objectives/c2/backdoor", crit: 5 }],
     engine_version: "2.8.0",
     analyzed_at: "2026-08-01T00:00:00Z",
+    ingested_at: "2026-07-29T18:20:00Z",
   };
   assert.deepEqual(_test.checkV1(200, ok, "pkg:npm/evil@1.0.0"), []);
   const fixed = { ...ok };

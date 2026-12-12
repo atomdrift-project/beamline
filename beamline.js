@@ -148,7 +148,8 @@ const scanBreakers = new Map();
  * @property {Org|null} org
  * @property {string|null} pin - X-Beamline-Pin: force one worker
  * @property {string|null} filename
- * @property {string|null} origin - Atomdrift-Origin: who the request is on behalf of
+ * @property {string|null} origin - who the request is on behalf of: "api" for any
+ *   caller not ours, otherwise its Atomdrift-Origin (see internalCaller)
  * @property {boolean} refresh
  * @property {(promise: Promise<unknown>) => void} [waitUntil]
  * @property {AbortSignal} [signal]
@@ -382,6 +383,16 @@ async function identify(request, env) {
     if (raw) logLine("token_row_invalid", { bytes: raw.length });
   }
   return { token, known: false, org: null };
+}
+
+/**
+ * Whether who is ours: a token in BEAMLINE_TOKEN, or one a team in dash's
+ * INTERNAL_TEAMS minted (prism's, poppy's), whose tier is internal.
+ * @param {Caller|undefined} who
+ * @returns {boolean}
+ */
+function internalCaller(who) {
+  return Boolean(who?.known && (!who.org || who.org.tier === TIER_QUOTAS.internal.name));
 }
 
 // How many times a failed read of the token namespace is retried, and the
@@ -884,7 +895,12 @@ async function dispatch(request, env, host, caller) {
     pin: cleanId(request.headers.get("x-beamline-pin")) || null,
     // eslint-disable-next-line no-control-regex
     filename: filename && filename.length <= 255 && !/[\x00-\x1f\x7f]/.test(filename) ? filename : null,
-    origin: originOf(request.headers.get("atomdrift-origin"), request.headers.get("user-agent")),
+    // Who the request is on behalf of, as scan and hopper file it. "api" until
+    // the caller proves to be ours, below: a name is a claim, and only our own
+    // callers' claims are believed. prism lets only signed-in visitors download
+    // what api and website uploads alone brought in, so a caller that could
+    // name itself forager or poppy could make lab a host for anything.
+    origin: "api",
     // A refresh is a cache-read policy, not part of an artifact's identity. It
     // therefore bypasses Beamline's Cache API/KV reads while retaining the
     // ordinary canonical key for the result Scan returns and we write back.
@@ -952,7 +968,15 @@ async function dispatch(request, env, host, caller) {
   // Every route but the lookup is seconds long or operational, and files
   // telemetry under the org as it goes; the lookup files only through
   // recordRequest, which waits for the caller itself.
-  if (url.pathname !== "/v1/lookup") ctx.org = (await caller)?.org || null;
+  //
+  // A lookup keeps "api" rather than wait on the caller: it is the safe name,
+  // and what a lookup has scan fetch is mostly registry releases, which prism
+  // treats as public whoever asked.
+  if (url.pathname !== "/v1/lookup") {
+    const who = await caller;
+    ctx.org = who?.org || null;
+    if (internalCaller(who)) ctx.origin = originOf(request.headers.get("atomdrift-origin"), request.headers.get("user-agent"));
+  }
 
   // Named after the token gate, because a pin spends a scan slot on demand.
   // Reported here rather than as an outage further down: an unservable pin is

@@ -540,7 +540,7 @@ async function gunzip(u8) {
 const V1_FIELDS = new Set([
   "status", "purl", "url", "sha256", "severity", "fires_at", "likelihood", "cutoff",
   "reason", "label", "findings", "files",
-  "engine_version", "traits_version", "traits_at", "analyzed_at", "cause", "schema",
+  "engine_version", "traits_version", "traits_at", "analyzed_at", "ingested_at", "cause", "schema",
 ]);
 const V1_STATUSES = new Set(["analyzed", "unanalyzed", "unavailable"]);
 // Why we could not answer. An outage that does not say is one a caller cannot

@@ -712,16 +712,24 @@ test("origin: a caller is named by Atomdrift-Origin, else by its User-Agent", ()
   assert.equal(originOf(null, "___/1"), null);
 });
 
-test("v1 analyze: the caller's origin reaches scan", async () => {
+test("v1 analyze: only an internal caller's origin reaches scan; anyone else is api", async () => {
   const scan = await mockBackend({
     analyzeStream: ['{"decision":"allow","fires_at":-1,"purl":"pkg:npm/app@1.0.0"}'],
   });
-  const env = testEnv(DEAD, { SCAN_URL: scan.url });
+  const internal = "i13_argon39_k4n8q2w6x0z3m7b5v9c1j8h6tf";
+  const env = {
+    ...testEnv(DEAD, { SCAN_URL: scan.url }),
+    TOKENS_KV: tokenKV({
+      [`tok:${internal}`]: JSON.stringify({ oid: "ours", tier: "internal" }),
+      [`tok:${CUSTOMER}`]: JSON.stringify({ oid: "theirs", tier: "business" }),
+    }),
+  };
   // A fresh version each time, so no answer cached by the last one stands in
   // for the worker.
   let version = 0;
-  const analyze = async (headers) => {
+  const analyze = async (headers, token) => {
     version += 1;
+    if (token) headers = { ...headers, authorization: `Bearer ${token}` };
     const res = await handle(
       new Request(`http://beamline/v1/analyze?purl=pkg%3Anpm%2Fapp%40${version}.0.0`, { method: "POST", headers }),
       env,
@@ -734,17 +742,22 @@ test("v1 analyze: the caller's origin reaches scan", async () => {
     return sent.pop();
   };
   try {
-    // Derived from the caller's User-Agent.
-    let sent = await analyze({ "user-agent": "poppy/1 (+https://github.com/atomdrift-project/poppy)" });
+    // Not ours: api, whatever it says or looks like.
+    for (const token of [undefined, CUSTOMER, "i13_neon20_0000000000000000000000000a"]) {
+      let sent = await analyze({ "atomdrift-origin": "forager", "user-agent": "poppy/1" }, token);
+      assert.equal(sent.origin, "api", `claimed origin, token ${token}`);
+      sent = await analyze({ "user-agent": "Mozilla/5.0 (X11; Linux x86_64)" }, token);
+      assert.equal(sent.origin, "api", `browser, token ${token}`);
+    }
+    // Ours: derived from the caller's User-Agent.
+    let sent = await analyze({ "user-agent": "poppy/1 (+https://github.com/atomdrift-project/poppy)" }, internal);
     assert.equal(sent.origin, "poppy");
-    sent = await analyze({ "user-agent": "Mozilla/5.0 (X11; Linux x86_64)" });
-    assert.equal(sent.origin, "website");
     // Passed through, sanitized, ahead of the User-Agent.
-    sent = await analyze({ "atomdrift-origin": "Dash", "user-agent": "Mozilla/5.0" });
-    assert.equal(sent.origin, "dash");
+    sent = await analyze({ "atomdrift-origin": "Website", "user-agent": "prism (atomdrift)" }, internal);
+    assert.equal(sent.origin, "website");
     // Nobody to name: no header, and beamline names itself as the agent so the
     // worker files the upload as beamline's.
-    sent = await analyze({ "user-agent": "" });
+    sent = await analyze({ "user-agent": "" }, internal);
     assert.equal(sent.origin, null);
     assert.equal(sent.ua, "beamline/1");
   } finally {
