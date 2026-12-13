@@ -7104,6 +7104,30 @@ test("appeal: our own site names the visitor's address, which a customer may not
   }
 });
 
+test("appeal: an internal team's token is ours, so it may name the visitor and appeals as atomdrift", async () => {
+  const worker = await appealWorker(() => ({ body: { status: "queued" } }));
+  const internal = "i13_argon39_k4n8q2w6x0z3m7b5v9c1j8h6tf";
+  const env = {
+    ...testEnv(DEAD, { SCAN_URL: worker.url }),
+    TOKENS_KV: tokenKV({
+      [`tok:${internal}`]: JSON.stringify({ oid: "ours", tier: "internal" }),
+      [`tok:${CUSTOMER}`]: JSON.stringify({ oid: "theirs", tier: "business" }),
+    }),
+  };
+  const post = (token, query) =>
+    handle(new Request(`http://beamline/v1/appeal?sha256=${APPEAL_SHA}${query}`, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env, noopCtx());
+  try {
+    assert.equal((await (await post(internal, "&ip=2001%3Adb8%3A%3A7")).json()).status, "queued");
+    assert.deepEqual([worker.seen[0].oid, worker.seen[0].ip, worker.seen[0].token], ["atomdrift", "2001:db8::7", null]);
+    const customer = await post(CUSTOMER, "&ip=203.0.113.9");
+    assert.equal(customer.status, 400);
+    assert.equal((await customer.json()).error.code, "invalid_ip");
+    assert.equal(worker.seen.length, 1);
+  } finally {
+    await worker.close();
+  }
+});
+
 test("appeal: passes over a worker without the route or with a nonsense answer", async () => {
   const old = await appealWorker(() => ({ status: 404, body: { error: { code: "not_found" } } }));
   const odd = await appealWorker(() => ({ body: { status: "flushed" } }));

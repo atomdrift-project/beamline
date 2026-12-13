@@ -146,6 +146,7 @@ const scanBreakers = new Map();
  * @typedef {object} Ctx
  * @property {string} rid
  * @property {Org|null} org
+ * @property {boolean} internal - the caller is ours (see internalCaller)
  * @property {string|null} pin - X-Beamline-Pin: force one worker
  * @property {string|null} filename
  * @property {string|null} origin - who the request is on behalf of: "api" for any
@@ -887,6 +888,9 @@ async function dispatch(request, env, host, caller) {
     // telemetry writes deep in the analyze path, and filled in before any
     // route but the lookup runs (see below).
     org: null,
+    // Whether the caller is ours: our own token or an internal team's. Filled
+    // in with org.
+    internal: false,
     // X-Beamline-Pin: <host> forces dispatch to one worker and bypasses the
     // cache, so an experiment can time a specific backend on a specific sample.
     // It only restricts a choice beamline was already free to make, but it does
@@ -975,7 +979,8 @@ async function dispatch(request, env, host, caller) {
   if (url.pathname !== "/v1/lookup") {
     const who = await caller;
     ctx.org = who?.org || null;
-    if (internalCaller(who)) ctx.origin = originOf(request.headers.get("atomdrift-origin"), request.headers.get("user-agent"));
+    ctx.internal = internalCaller(who);
+    if (ctx.internal) ctx.origin = originOf(request.headers.get("atomdrift-origin"), request.headers.get("user-agent"));
   }
 
   // Named after the token gate, because a pin spends a scan slot on demand.
@@ -2641,8 +2646,8 @@ const APPEAL_TIMEOUT_MS = 12_000;
 // So a caller may burst twenty; hopper's one review per org per artifact is
 // what bounds the review time those cost.
 const APPEAL_PERIOD_S = 10;
-// The org our own tokens appeal as: they carry none, and one review per
-// artifact is the right bound for them too.
+// The org our own callers appeal as, internal teams included: one review per
+// artifact is the right bound for all of them.
 const OWN_APPEAL_OID = "atomdrift";
 // The shape of an address our own site may say a visitor appealed from. A
 // shape only: the worker parses it, and refuses one that is not an address.
@@ -2663,8 +2668,8 @@ const APPEAL_STATUSES = new Set(["queued", "upheld", "cleared", "unanalyzed"]);
 // Who appealed is for the operators who answer it: a customer's token
 // fingerprint (the same one analytics files their requests under), or, when
 // our own site appeals on a visitor's behalf, the visitor's address as the site
-// passes it in ?ip=. Only our own tokens may pass one: from a customer it would
-// be a claim about someone else, and is refused.
+// passes it in ?ip=. Only our own callers (internalCaller) may pass one: from a
+// customer it would be a claim about someone else, and is refused.
 //
 // Every answer is a 200 whose `status` says what happened, as a lookup's does.
 // A worker 404 is a worker that predates the route and is passed over without
@@ -2673,7 +2678,7 @@ const APPEAL_STATUSES = new Set(["queued", "upheld", "cleared", "unanalyzed"]);
 // the next would wait out the same outage.
 /**
  * @param {Record<string, unknown>} env
- * @param {Ctx} ctx - ctx.org is the caller's; null for our own tokens
+ * @param {Ctx} ctx - ctx.internal says the caller is ours; ctx.org is a customer's
  * @param {URL} url
  * @returns {Promise<Response>}
  */
@@ -2684,11 +2689,11 @@ async function handleV1Appeal(env, ctx, url) {
   }
   if (!SHA_RE.test(sha256)) return v1Error(400, "invalid_sha256", "sha256 must be 64 hexadecimal characters.");
   const ip = url.searchParams.get("ip");
-  if (ip !== null && (ctx.org || !APPEAL_IP_RE.test(ip))) {
-    return v1Error(400, "invalid_ip", ctx.org ? "ip is not accepted on this token." : "ip must be an IPv4 or IPv6 address.");
+  if (ip !== null && (!ctx.internal || !APPEAL_IP_RE.test(ip))) {
+    return v1Error(400, "invalid_ip", ctx.internal ? "ip must be an IPv4 or IPv6 address." : "ip is not accepted on this token.");
   }
-  const oid = ctx.org?.oid || OWN_APPEAL_OID;
-  const who = ctx.org ? { token: ctx.org.tid } : ip ? { ip } : {};
+  const oid = ctx.internal ? OWN_APPEAL_OID : ctx.org?.oid || OWN_APPEAL_OID;
+  const who = ip ? { ip } : ctx.org ? { token: ctx.org.tid } : {};
   const t0 = Date.now();
   // The outcome rides X-Beamline-Source into the request's analytics point, so
   // appeals that never reached hopper (`appeal:unavailable`) can be counted:

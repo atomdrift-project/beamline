@@ -133,8 +133,9 @@ binding is absent), and goes to a scan worker, which files it in hopper:
 beamline holds no hopper credential and sends the caller's org id
 (`atomdrift` for our own tokens) and who appealed, never the token itself: a
 customer's token fingerprint, or the visitor's address when our own site
-appeals for one with `?ip=` (honoured from our own tokens only; a customer
-token sending it is refused `invalid_ip`). Cyclotron's `/appeals` page shows
+appeals for one with `?ip=` (honoured only from our own callers:
+`BEAMLINE_TOKEN` or an `internal`-tier token, which appeal as `atomdrift`; a
+customer token sending it is refused `invalid_ip`). Cyclotron's `/appeals` page shows
 them. `HOPPER_TOKEN` and
 `SCAN_TOKEN` are backend credentials; those may still come from the first
 non-empty line of `~/.tok/<service>`. The deploy recipe uploads backend
