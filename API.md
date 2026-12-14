@@ -468,9 +468,10 @@ does:
 
 - `intel/feed/…` is a threat-feed citation. `feeds` counts the feeds.
 - `intel/corpus/…` is an earlier Atomdrift conviction of the same artifact.
-- `intel/reference/…` is a hostile dependency, URL, or file the artifact points
-  at or holds. `desc` names it ("Depends on hostile pkg:npm/evil@1.0.0"), and
-  `pkg` or `url`, `sha256`, and `fires_at` identify it.
+- `intel/ref/…` (`dep`, `cmd`, `url`, `member`) is a hostile dependency,
+  install command, URL, or file the artifact points at or holds. `desc` names
+  it ("Depends on hostile pkg:npm/evil@1.0.0"), and `pkg` or `url`, `sha256`,
+  and `fires_at` identify it. Earlier scan releases wrote `intel/reference/…`.
 
 More independent agreement gives a lower `fires_at`. Feeds that mirror one
 advisory database count once.
