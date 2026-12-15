@@ -481,19 +481,21 @@ const QUOTA_DASH = "https://console.atomdrift.com/";
 const QUOTA_SUPPORT = "support@isotope13.io";
 // Half of Community, so a free token is always worth getting. Public uploads
 // are 5 a day without a token, on paper only: nothing counts uploads yet.
-const ANONYMOUS_QUOTA = 1_024;
+const ANONYMOUS_QUOTA = 4_096;
 // Keyed by the tier dash writes into `tok:`, named as dash shows it, and the
 // same numbers dash draws usage against: change one, change both. The keys
 // outlive the names — `business` is Zero-Day Basic, `oem` Zero-Day Critical —
 // because renaming one would rewrite every `tok:` row. `poc` is the exception:
 // it is not sold, only hand-written legacy rows carry it, and it keeps Zero-Day
 // Basic's quota as it always kept Business's. `internal` is the Atomdrift
-// Project's own tools: never sold, granted by team id in dash. A tier
-// beamline does not know is held to the floor rather than refused.
+// Project's own tools: never sold, granted by team id in dash. `superfan` was
+// folded into Supporter, and is read as Supporter until dash has rewritten
+// every token that still carries it. A tier beamline does not know is held to
+// the floor rather than refused.
 const TIER_QUOTAS = {
-  free: { name: "community", limit: 2_048 },
-  supporter: { name: "supporter", limit: 4_096 },
-  superfan: { name: "superfan", limit: 8_192 },
+  free: { name: "community", limit: 8_192 },
+  supporter: { name: "supporter", limit: 16_384 },
+  superfan: { name: "supporter", limit: 16_384 },
   business: { name: "basic", limit: 20_000 },
   poc: { name: "poc", limit: 20_000 },
   enhanced: { name: "enhanced", limit: 100_000 },

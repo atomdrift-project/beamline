@@ -43,10 +43,9 @@ counted.
 
 | caller | requests per day |
 | --- | --- |
-| No token | 1,024 |
-| Community | 2,048 |
-| Supporter | 4,096 |
-| Superfan | 8,192 |
+| No token | 4,096 |
+| Community | 8,192 |
+| Supporter | 16,384 |
 | Zero-Day Basic | 20,000 |
 | POC | 20,000 |
 | Zero-Day Enhanced | 100,000 |

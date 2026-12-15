@@ -108,11 +108,12 @@ latency: a token deleted in the dashboard keeps working in whichever colos
 already hold it, for up to a minute.
 
 The tier is also the daily quota, counted per UTC day by the `Quota` Durable
-Object bound as `QUOTA` in `wrangler.toml`: 1,024 requests without a token,
-then 2,048 / 4,096 / 8,192 / 20,000 / 100,000 / 1,000,000 for free
-(Community), supporter, superfan, business (Zero-Day Basic), enhanced
-(Zero-Day Enhanced) and oem (Zero-Day Critical), 20,000 for `poc`, which dash does not sell and only
-hand-written legacy tokens carry, and 1,000,000 for `internal`, which dash
+Object bound as `QUOTA` in `wrangler.toml`: 4,096 requests without a token,
+then 8,192 / 16,384 / 20,000 / 100,000 / 1,000,000 for free (Community),
+supporter, business (Zero-Day Basic), enhanced (Zero-Day Enhanced) and oem
+(Zero-Day Critical), 20,000 for `poc`, which dash does not sell and only
+hand-written legacy tokens carry, 16,384 for `superfan`, which was folded into
+Supporter and lingers only on tokens dash has not yet rewritten, and 1,000,000 for `internal`, which dash
 grants by team id to the Atomdrift Project's own tools.
 Customers are counted per org, everyone else per address, and our own
 `BEAMLINE_TOKEN` not at all. The limiter fails open: if the object cannot
