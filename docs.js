@@ -435,7 +435,7 @@ ${docsContent(authRequired, origin, auth, quotas)}
 </html>`;
 }
 
-const DEFAULT_QUOTAS = { anonymous: 512, community: 4_096 };
+const DEFAULT_QUOTAS = { anonymous: 2_048, community: 4_096 };
 
 /**
  * GET /docs.html: the reference for the console to show in its own page.

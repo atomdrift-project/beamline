@@ -188,7 +188,7 @@ test("GET /docs.html is the reference without the page around it", async () => {
     assert.match(body, /^\s*<aside class="toc"/);
     assert.match(body, /<section id="lookup">/);
     assert.match(body, /<section id="errors">/);
-    assert.match(body, /512\/day anonymous, 4,096\/day with a free token/);
+    assert.match(body, /2,048\/day anonymous, 4,096\/day with a free token/);
     // Already chosen there: the host, and a token in every example.
     assert.doesNotMatch(body, /Zero-Day plans|Full API reference|Start here/);
     assert.match(body, /<p>Examples read your token from <code>\$ATOMDRIFT_TOKEN<\/code>\.<\/p>/);
@@ -206,7 +206,7 @@ test("GET / describes an open deployment as unauthenticated", async () => {
   const res = await handle(new Request("http://beamline/"), {}, {});
   const body = await res.text();
   assert.match(body, /without a token, calls are limited per IP/);
-  assert.match(body, /512\/day anonymous, 4,096\/day with a free token/);
+  assert.match(body, /2,048\/day anonymous, 4,096\/day with a free token/);
   assert.doesNotMatch(body, /Authentication is required/);
 });
 
@@ -6568,8 +6568,8 @@ test("quota: each tier is counted per org at its own limit, and told how to upgr
     Object.fromEntries(Object.entries(_test.TIER_QUOTAS).map(([k, v]) => [k, v.limit])),
     {
       free: 4_096,
-      supporter: 16_384,
-      superfan: 16_384,
+      supporter: 8_192,
+      superfan: 8_192,
       business: 20_000,
       poc: 20_000,
       enhanced: 100_000,
@@ -6585,7 +6585,7 @@ test("quota: anonymous callers are counted by address and told to get a token", 
   const res = await handle(quotaRequest({ "cf-connecting-ip": "2001:db8:1:2::7" }), env, {});
   assert.equal(res.status, 429);
   assert.deepEqual(QUOTA.asked, [{ name: "ip:2001:db8:1:2::/64", limit: _test.ANONYMOUS_QUOTA }]);
-  assert.equal(_test.ANONYMOUS_QUOTA, 512);
+  assert.equal(_test.ANONYMOUS_QUOTA, 2_048);
   assert.equal(
     (await res.json()).error.message,
     "anonymous quota exceeded, visit https://console.atomdrift.com/ for a token",

@@ -479,9 +479,9 @@ const QUOTA_DAY_MS = 86_400_000;
 const QUOTA_WAIT_MS = 1_000;
 const QUOTA_DASH = "https://console.atomdrift.com/";
 const QUOTA_SUPPORT = "support@isotope13.io";
-// An eighth of Community, so a free token is always worth getting. Public
+// Half of Community, so a free token is always worth getting. Public
 // uploads are 5 a day without a token, on paper only: nothing counts uploads yet.
-const ANONYMOUS_QUOTA = 512;
+const ANONYMOUS_QUOTA = 2_048;
 // Keyed by the tier dash writes into `tok:`, named as dash shows it, and the
 // same numbers dash draws usage against: change one, change both. The keys
 // outlive the names — `business` is Zero-Day Basic, `oem` Zero-Day Critical —
@@ -494,8 +494,8 @@ const ANONYMOUS_QUOTA = 512;
 // the floor rather than refused.
 const TIER_QUOTAS = {
   free: { name: "community", limit: 4_096 },
-  supporter: { name: "supporter", limit: 16_384 },
-  superfan: { name: "supporter", limit: 16_384 },
+  supporter: { name: "supporter", limit: 8_192 },
+  superfan: { name: "supporter", limit: 8_192 },
   business: { name: "basic", limit: 20_000 },
   poc: { name: "poc", limit: 20_000 },
   enhanced: { name: "enhanced", limit: 100_000 },
