@@ -479,9 +479,9 @@ const QUOTA_DAY_MS = 86_400_000;
 const QUOTA_WAIT_MS = 1_000;
 const QUOTA_DASH = "https://console.atomdrift.com/";
 const QUOTA_SUPPORT = "support@isotope13.io";
-// Half of Community, so a free token is always worth getting. Public uploads
-// are 5 a day without a token, on paper only: nothing counts uploads yet.
-const ANONYMOUS_QUOTA = 4_096;
+// An eighth of Community, so a free token is always worth getting. Public
+// uploads are 5 a day without a token, on paper only: nothing counts uploads yet.
+const ANONYMOUS_QUOTA = 512;
 // Keyed by the tier dash writes into `tok:`, named as dash shows it, and the
 // same numbers dash draws usage against: change one, change both. The keys
 // outlive the names — `business` is Zero-Day Basic, `oem` Zero-Day Critical —
@@ -493,7 +493,7 @@ const ANONYMOUS_QUOTA = 4_096;
 // every token that still carries it. A tier beamline does not know is held to
 // the floor rather than refused.
 const TIER_QUOTAS = {
-  free: { name: "community", limit: 8_192 },
+  free: { name: "community", limit: 4_096 },
   supporter: { name: "supporter", limit: 16_384 },
   superfan: { name: "supporter", limit: 16_384 },
   business: { name: "basic", limit: 20_000 },
@@ -934,11 +934,14 @@ async function dispatch(request, env, host, caller) {
   // The same reference, for the console to show inside its own page.
   if (url.pathname === "/docs.html") {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return docsFragmentResponse(url.hostname);
+    return docsFragmentResponse(url.hostname, { anonymous: ANONYMOUS_QUOTA, community: TIER_QUOTAS.free.limit });
   }
   if (url.pathname === "/") {
     if (request.method !== "GET") return methodNotAllowed("GET");
-    return docsResponse(Boolean((env.BEAMLINE_TOKEN || "").trim()), url.hostname);
+    return docsResponse(Boolean((env.BEAMLINE_TOKEN || "").trim()), url.hostname, {
+      anonymous: ANONYMOUS_QUOTA,
+      community: TIER_QUOTAS.free.limit,
+    });
   }
 
   // identify() has already decided whether this token is one of ours or a

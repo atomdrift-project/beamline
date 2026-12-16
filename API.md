@@ -43,8 +43,8 @@ counted.
 
 | caller | requests per day |
 | --- | --- |
-| No token | 4,096 |
-| Community | 8,192 |
+| No token | 512 |
+| Community | 4,096 |
 | Supporter | 16,384 |
 | Zero-Day Basic | 20,000 |
 | POC | 20,000 |

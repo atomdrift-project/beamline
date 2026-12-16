@@ -16,9 +16,10 @@ const AUTH = ' \\\n  -H "Authorization: Bearer $ATOMDRIFT_TOKEN"';
  * @param {boolean} authRequired
  * @param {string} origin The API's origin, as the examples name it.
  * @param {string} auth What each example adds to send a token, if anything.
+ * @param {{anonymous: number, community: number}} quotas Daily quotas to state.
  * @returns {string}
  */
-function docsContent(authRequired, origin, auth) {
+function docsContent(authRequired, origin, auth, { anonymous, community }) {
   return String.raw`
     <aside class="toc" aria-label="Contents">
       <div class="toc-label">On this page</div>
@@ -163,7 +164,7 @@ POST /v1/analyze?url=…&amp;level=7</code></pre>
           <tr><td>400</td><td>Invalid request parameters or body.</td></tr>
           <tr><td>401</td><td>Bearer token missing or invalid.</td></tr>
           <tr><td>413</td><td>Over 50 artifacts in one lookup, or upload over 100 MiB.</td></tr>
-          <tr><td>429</td><td><code>quota_exceeded</code>: daily quota spent (1,024/day anonymous, 2,048/day with a free token; <a href="${CONSOLE}plans">see plans</a>) — wait out <code>Retry-After</code>. <code>rate_limited</code>: over two appeals a second — wait out <code>Retry-After</code>.</td></tr>
+          <tr><td>429</td><td><code>quota_exceeded</code>: daily quota spent (${anonymous.toLocaleString("en-US")}/day anonymous, ${community.toLocaleString("en-US")}/day with a free token; <a href="${CONSOLE}plans">see plans</a>) — wait out <code>Retry-After</code>. <code>rate_limited</code>: over two appeals a second — wait out <code>Retry-After</code>.</td></tr>
         </tbody></table>
       </section>
 
@@ -177,10 +178,11 @@ POST /v1/analyze?url=…&amp;level=7</code></pre>
  * token; and no Run buttons, which call the API from its own page.
  *
  * @param {string} origin The API's origin, as the examples name it.
+ * @param {{anonymous: number, community: number}} quotas Daily quotas to state.
  * @returns {string}
  */
-function docsFragment(origin) {
-  return docsContent(false, origin, AUTH)
+function docsFragment(origin, quotas) {
+  return docsContent(false, origin, AUTH, quotas)
     .replace(/<div class="eyebrow">[\s\S]*?<p class="lead">[\s\S]*?<\/p>\s*/, "")
     .replace(/<button class="run-button"[^>]*>Run<\/button>/g, "")
     .replace(/<div class="file-picker">[\s\S]*?<\/div>/g, "")
@@ -196,9 +198,10 @@ function docsFragment(origin) {
 /**
  * @param {boolean} authRequired
  * @param {string} origin The API's origin, as the examples name it.
+ * @param {{anonymous: number, community: number}} quotas Daily quotas to state.
  * @returns {string}
  */
-function docsHtml(authRequired, origin) {
+function docsHtml(authRequired, origin, quotas) {
   // A Zero-Day plan's examples send its token, or they would be counted
   // against the anonymous quota.
   const auth = origin === COMMERCIAL ? AUTH : "";
@@ -326,7 +329,7 @@ function docsHtml(authRequired, origin) {
   </header>
   <div class="toxic-stripe"></div>
   <div class="shell">
-${docsContent(authRequired, origin, auth)}
+${docsContent(authRequired, origin, auth, quotas)}
   </div>
   <script>
   (() => {
@@ -432,14 +435,17 @@ ${docsContent(authRequired, origin, auth)}
 </html>`;
 }
 
+const DEFAULT_QUOTAS = { anonymous: 512, community: 4_096 };
+
 /**
  * GET /docs.html: the reference for the console to show in its own page.
  *
  * @param {string} [host] - the hostname the fragment was asked for
+ * @param {{anonymous: number, community: number}} [quotas] - daily quotas to state
  * @returns {Response}
  */
-export function docsFragmentResponse(host = "") {
-  return new Response(docsFragment(host === new URL(COMMERCIAL).hostname ? COMMERCIAL : PROJECT), {
+export function docsFragmentResponse(host = "", quotas = DEFAULT_QUOTAS) {
+  return new Response(docsFragment(host === new URL(COMMERCIAL).hostname ? COMMERCIAL : PROJECT, quotas), {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
@@ -455,10 +461,11 @@ export function docsFragmentResponse(host = "") {
  * @param {boolean} [authRequired=false] - whether the deployment gates its API,
  *   which decides what the page tells a reader about sending a key
  * @param {string} [host] - the hostname the page was asked for
+ * @param {{anonymous: number, community: number}} [quotas] - daily quotas to state
  * @returns {Response}
  */
-export function docsResponse(authRequired = false, host = "") {
-  return new Response(docsHtml(authRequired, host === new URL(COMMERCIAL).hostname ? COMMERCIAL : PROJECT), {
+export function docsResponse(authRequired = false, host = "", quotas = DEFAULT_QUOTAS) {
+  return new Response(docsHtml(authRequired, host === new URL(COMMERCIAL).hostname ? COMMERCIAL : PROJECT, quotas), {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",

@@ -108,8 +108,8 @@ latency: a token deleted in the dashboard keeps working in whichever colos
 already hold it, for up to a minute.
 
 The tier is also the daily quota, counted per UTC day by the `Quota` Durable
-Object bound as `QUOTA` in `wrangler.toml`: 4,096 requests without a token,
-then 8,192 / 16,384 / 20,000 / 100,000 / 1,000,000 for free (Community),
+Object bound as `QUOTA` in `wrangler.toml`: 512 requests without a token,
+then 4,096 / 16,384 / 20,000 / 100,000 / 1,000,000 for free (Community),
 supporter, business (Zero-Day Basic), enhanced (Zero-Day Enhanced) and oem
 (Zero-Day Critical), 20,000 for `poc`, which dash does not sell and only
 hand-written legacy tokens carry, 16,384 for `superfan`, which was folded into
