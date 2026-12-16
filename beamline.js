@@ -3066,6 +3066,10 @@ async function dropLocator(env, cache, origin, locator) {
 // layers are read, in parallel, because the answer reports each one — a key
 // present in both holds the same document in each, so the second read buys
 // nothing for the walk, only for the accounting.
+//
+// Each layer is deleted only when its read found an entry. Cloudflare KV bills
+// every delete() call even on nonexistent keys, and most of the policy/full
+// combinations examined per locator were never written.
 /**
  * @param {Record<string, unknown>} env
  * @param {Cache} cache
@@ -3076,10 +3080,10 @@ async function dropLocator(env, cache, origin, locator) {
 async function dropKey(env, cache, origin, path) {
   const request = new Request(`${origin}${path}`);
   const [cached, stored] = await Promise.all([cachedText(cache, request), kvGet(env, path)]);
-  await Promise.all([
-    typeof cache.delete === "function" ? cache.delete(request).catch(() => false) : false,
-    kvDelete(env, path),
-  ]);
+  const drops = [];
+  if (cached !== null && typeof cache.delete === "function") drops.push(cache.delete(request).catch(() => false));
+  if (stored !== null) drops.push(kvDelete(env, path));
+  if (drops.length) await Promise.all(drops);
   return { document: cached || stored, edge: Boolean(cached), kv: Boolean(stored) };
 }
 

@@ -5991,8 +5991,19 @@ test("flush drops every key an artifact is filed under, and its children", async
     status: "analyzed",
   });
   const kv = new Map();
+  const kvDeletes = [];
+  const edge = memoryCache();
+  let edgeDeletes = 0;
+  const cache = {
+    match: (req) => edge.match(req),
+    put: (req, res) => edge.put(req, res),
+    delete: (req) => {
+      edgeDeletes += 1;
+      return edge.delete(req);
+    },
+  };
   const env = testEnv(DEAD, {
-    cache: memoryCache(),
+    cache,
     BEAMLINE_KV: {
       async get(key) {
         return kv.has(key) ? kv.get(key) : null;
@@ -6001,6 +6012,7 @@ test("flush drops every key an artifact is filed under, and its children", async
         kv.set(key, body);
       },
       async delete(key) {
+        kvDeletes.push(key);
         kv.delete(key);
       },
     },
@@ -6019,7 +6031,8 @@ test("flush drops every key an artifact is filed under, and its children", async
   // One key lives only in KV, which is where a verdict outlives L0 — a flush
   // that swept L0 alone would leave the 90-day copy behind it untouched.
   const kvOnly = v1CachePath(null, [{ type: "url", value: URL_ }], "all");
-  kv.set(await _test.kvKey(kvOnly), document);
+  const kvOnlyKey = await _test.kvKey(kvOnly);
+  kv.set(kvOnlyKey, document);
 
   const res = await handle(withToken(`/v1/flush?purl=${encodeURIComponent("pypi/flushme@1.0.0")}`, { method: "POST" }), env, noopCtx());
   assert.equal(res.status, 200);
@@ -6046,6 +6059,19 @@ test("flush drops every key an artifact is filed under, and its children", async
     assert.equal(await env.cache.match(key(path)), null, `${path} survived the flush`);
   }
   assert.equal(kv.size, 0, "KV should be empty after a flush");
+  // Nonexistent keys must not trigger deletes: Cloudflare KV bills delete()
+  // even on misses, and most examined policy/full combinations are empty.
+  assert.deepEqual(kvDeletes, [kvOnlyKey], "KV delete should run only for keys found in KV");
+  assert.equal(edgeDeletes, paths.length, "edge delete should run only for keys found in L0");
+
+  // Flushing again once empty issues no deletes at all.
+  kvDeletes.length = 0;
+  edgeDeletes = 0;
+  const second = await handle(withToken(`/v1/flush?purl=${encodeURIComponent("pypi/flushme@1.0.0")}`, { method: "POST" }), env, noopCtx());
+  assert.equal(second.status, 200);
+  assert.equal((await second.json()).keys_dropped, 0);
+  assert.equal(kvDeletes.length, 0, "empty flush must not call KV delete");
+  assert.equal(edgeDeletes, 0, "empty flush must not call edge delete");
 
   // And the artifact really is forgotten: asking again reaches for a worker
   // rather than answering from a layer.
