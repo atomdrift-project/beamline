@@ -210,6 +210,78 @@ test("GET / describes an open deployment as unauthenticated", async () => {
   assert.doesNotMatch(body, /Authentication is required/);
 });
 
+test("GET / shows curl line continuations only when the full command will not fit", async () => {
+  const body = await (await handle(new Request("https://api.atomdrift.org/"), {}, {})).text();
+  const script = body.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const codes = [...body.matchAll(/<pre><code>([\s\S]*?)<\/code><\/pre>/g)].map(([, raw]) => {
+    const text = raw.replaceAll("&amp;", "&").replaceAll("&quot;", '"');
+    const pre = { clientWidth: 828 };
+    return { textContent: text, parentElement: pre };
+  });
+  const curlCodes = codes.filter((c) => c.textContent.startsWith("curl "));
+  assert.ok(curlCodes.length >= 7);
+
+  let resizeCallback = null;
+  const observed = [];
+  let probeCode = null;
+  const makeEl = (tag) => {
+    const el = {
+      tag,
+      textContent: "",
+      style: { cssText: "" },
+      setAttribute() {},
+      append(child) {
+        if (child.tag === "code") probeCode = child;
+      },
+      // 8px per character for deterministic width checks.
+      getBoundingClientRect() {
+        return { width: this.textContent.length * 8 };
+      },
+    };
+    return el;
+  };
+  const document = {
+    querySelectorAll(sel) {
+      if (sel === "[data-runner]") return [];
+      if (sel === "pre > code") return codes;
+      return [];
+    },
+    createElement: makeEl,
+    body: { append() {} },
+  };
+  class ResizeObserver {
+    constructor(cb) {
+      resizeCallback = cb;
+    }
+    observe(target) {
+      observed.push(target);
+    }
+  }
+  const getComputedStyle = () => ({ paddingLeft: "20px", paddingRight: "8px" });
+  const runScript = new Function("document", "window", "getComputedStyle", "ResizeObserver", script);
+  runScript(document, { addEventListener() {} }, getComputedStyle, ResizeObserver);
+
+  // At 800px available (100 chars): Lookup PURL (78) and Analyze PURL (88) fit on one line.
+  assert.equal(curlCodes[0].textContent, 'curl -sS "https://api.atomdrift.org/v1/lookup?purl=pkg%3Anpm%2Faxios%401.22.0"');
+  assert.doesNotMatch(curlCodes[0].textContent, /\\/);
+  assert.match(curlCodes[1].textContent, / \\\n {2}/);
+  assert.equal(curlCodes[3].textContent, 'curl -sN -X POST "https://api.atomdrift.org/v1/analyze?purl=pkg%3Acargo%2Ftokio%401.54.1"');
+  assert.equal(probeCode.textContent, "");
+
+  // Narrowing below 78 chars restores the backslash break.
+  for (const pre of observed) pre.clientWidth = 500;
+  resizeCallback(observed.map((target) => ({ target })));
+  for (const code of curlCodes) assert.match(code.textContent, / \\\n {2}/);
+
+  // Widening enough for every example drops every backslash break.
+  for (const pre of observed) pre.clientWidth = 2000;
+  resizeCallback(observed.map((target) => ({ target })));
+  for (const code of curlCodes) {
+    assert.doesNotMatch(code.textContent, /\\|\n/);
+    assert.match(code.textContent, /^curl /);
+  }
+});
+
 test("BEAMLINE_TOKEN accepts a comma-separated list", () => {
   assert.deepEqual(_test.tokenList("alpha, beta,gamma"), ["alpha", "beta", "gamma"]);
   assert.deepEqual(_test.tokenList("solo"), ["solo"]);

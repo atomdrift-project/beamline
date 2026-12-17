@@ -266,7 +266,7 @@ function docsHtml(authRequired, origin, quotas) {
     pre code { color:inherit; font-size:inherit; }
     .runner { margin:18px 0 26px; }
     .request { align-items:start; background:var(--code); border:1px solid var(--code-line); border-left:3px solid var(--toxic-muted); border-radius:8px; display:grid; grid-template-columns:minmax(0,1fr) auto; overflow:hidden; }
-    .request pre { border:0; border-radius:0; grid-column:1; grid-row:1; margin:0; min-width:0; padding:18px 8px 18px 20px; }
+    .request pre { align-self:center; border:0; border-radius:0; grid-column:1; grid-row:1; margin:0; min-width:0; padding:18px 8px 18px 20px; }
     .run-button { background:var(--toxic); border:1px solid var(--toxic-dark); border-radius:6px; color:var(--ink); cursor:pointer; font:600 15px/1.2 Inter,ui-sans-serif,system-ui,sans-serif; grid-column:2; grid-row:1; margin:9px; min-height:44px; min-width:64px; padding:10px 16px; }
     .run-button:hover { background:var(--toxic-muted); }
     .run-button:disabled { cursor:wait; opacity:.55; }
@@ -428,6 +428,59 @@ ${docsContent(authRequired, origin, auth, quotas)}
     for (const runner of runners) {
       const button = runner.querySelector(".run-button");
       button.addEventListener("click", () => run(runner, button));
+    }
+
+    const curlExamples = [];
+    for (const code of document.querySelectorAll("pre > code")) {
+      const wrapped = code.textContent;
+      if (!/^curl /.test(wrapped) || !wrapped.includes(" \\\n")) continue;
+      curlExamples.push({
+        pre: code.parentElement,
+        code,
+        wrapped,
+        flat: wrapped.replace(/ \\\n[ \t]+/g, " "),
+      });
+    }
+
+    if (curlExamples.length) {
+      const probe = document.createElement("pre");
+      const probeCode = document.createElement("code");
+      probe.append(probeCode);
+      probe.setAttribute("aria-hidden", "true");
+      probe.style.cssText = "position:fixed;top:-9999px;left:0;width:0;overflow:hidden;visibility:hidden;pointer-events:none;white-space:pre;padding:0;margin:0;border:0;";
+      document.body.append(probe);
+
+      const fitCurl = (example) => {
+        const style = getComputedStyle(example.pre);
+        const available = example.pre.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        if (available <= 0) return;
+        probeCode.textContent = example.flat;
+        const fits = probeCode.getBoundingClientRect().width <= available - 1;
+        probeCode.textContent = "";
+        const next = fits ? example.flat : example.wrapped;
+        if (example.code.textContent !== next) example.code.textContent = next;
+      };
+
+      const fitAll = () => {
+        for (const example of curlExamples) fitCurl(example);
+      };
+
+      fitAll();
+      if (typeof ResizeObserver === "function") {
+        const byPre = new Map(curlExamples.map((example) => [example.pre, example]));
+        const ro = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const example = byPre.get(entry.target);
+            if (example) fitCurl(example);
+          }
+        });
+        for (const example of curlExamples) ro.observe(example.pre);
+      } else {
+        window.addEventListener("resize", fitAll);
+      }
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(fitAll);
+      }
     }
   })();
   </script>
